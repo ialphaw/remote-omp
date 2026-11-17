@@ -9,12 +9,14 @@ const WHOLE_SECRETS: RegExp[] = [
   /\bAKIA[0-9A-Z]{16}\b/g,
   /\bxox[abpr]-[A-Za-z0-9-]{10,}/g,
 ]
-const KEY_VALUE = /\b((?:password|passwd|secret|token|api[_-]?key)\s*[:=]\s*)(["']?)[^\s"']{6,}\2/gi
+const KEY_VALUE = /([A-Za-z0-9_]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[A-Za-z0-9_]*\s*[:=]\s*)(["']?)[^\s"']{6,}\2/gi
+const BEARER = /\b(Bearer\s+)[A-Za-z0-9._~+\/-]{8,}=*/gi
 
 export function redact(text: string): string {
   let out = text
   for (const re of WHOLE_SECRETS) out = out.replace(re, '[redacted]')
-  return out.replace(KEY_VALUE, (_m, prefix: string) => `${prefix}[redacted]`)
+  out = out.replace(KEY_VALUE, (_m, prefix: string) => `${prefix}[redacted]`)
+  return out.replace(BEARER, '$1[redacted]')
 }
 
 export function escapeHtml(text: string): string {

@@ -15,6 +15,10 @@ describe('redact', () => {
     expect(redact('API_KEY="abcdef123"')).toBe('API_KEY=[redacted]')
     expect(redact('nothing secret here')).toBe('nothing secret here')
   })
+  test('masks env-style secret names and bearer credentials', () => {
+    expect(redact('export DB_PASSWORD=hunter2222 OPENAI_API_KEY=abcdef123456 GITHUB_TOKEN=abcdefghijk AWS_SECRET_ACCESS_KEY=accesssecret123 Authorization: Bearer abcdefghijklmnop'))
+      .toBe('export DB_PASSWORD=[redacted] OPENAI_API_KEY=[redacted] GITHUB_TOKEN=[redacted] AWS_SECRET_ACCESS_KEY=[redacted] Authorization: Bearer [redacted]')
+  })
 })
 
 describe('text helpers', () => {

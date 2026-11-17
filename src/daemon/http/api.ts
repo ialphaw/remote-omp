@@ -22,8 +22,17 @@ const STATIC: Record<string, { file: string; type: string }> = {
   '/style.css': { file: 'style.css', type: 'text/css; charset=utf-8' },
 }
 
+function redactStrings(value: unknown): unknown {
+  if (typeof value === 'string') return redact(value)
+  if (Array.isArray(value)) return value.map(redactStrings)
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactStrings(item)]))
+  }
+  return value
+}
+
 const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
+  new Response(JSON.stringify(redactStrings(body)), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
 
 function summary(r: SessionRecord) {
   return {
@@ -37,6 +46,8 @@ function summary(r: SessionRecord) {
     status: statusOf(r),
     costUsd: r.usage.costUsd,
     contextPercent: r.usage.contextPercent,
+    tokens: r.usage.tokens,
+    contextWindow: r.usage.contextWindow,
     lastActivity: r.lastActivity,
     currentTool: r.currentTool ? redact(r.currentTool) : null,
     runStartedAt: r.runStartedAt,

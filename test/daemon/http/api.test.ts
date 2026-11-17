@@ -28,7 +28,7 @@ function setup() {
   })
   const req = (path: string, init: RequestInit & { auth?: string } = {}) =>
     handler(new Request(`http://localhost${path}`, { ...init, headers: { 'content-type': 'application/json', 'x-telegram-init-data': init.auth ?? goodInit } }))
-  return { req, commands }
+  return { req, commands, registry }
 }
 
 describe('Mini App API', () => {
@@ -80,6 +80,37 @@ describe('Mini App API', () => {
     expect(body.subagents).toEqual([
       { id: 'A', name: 'task', parentId: 'Main', model: 'm', status: 'running', activity: 'bash ls', startedAt: 0, endedAt: null, timeline: ['token=[redacted]'] },
     ])
+  })
+  test('redacts every session-derived string in API detail', async () => {
+    const { req, registry } = setup()
+    registry.applyEvent('s1', { kind: 'tool_start', toolCallId: 't', toolName: 'bash', summary: 'token=abcdef123' })
+    registry.applyEvent('s1', { kind: 'todos', phases: [{ name: 'token=abcdef123', tasks: [{ content: 'token=abcdef123', status: 'pending' }] }] })
+    registry.applyEvent('s1', { kind: 'subagent', agent: {
+      id: 'A', name: 'token=abcdef123', parentId: 'Main', model: 'm', status: 'running',
+      activity: 'bash token=abcdef123', startedAt: 0, endedAt: null,
+    } })
+    registry.addRequest('s1', 'q2', {
+      kind: 'ask',
+      html: '<form><p>token=abcdef123</p><label>token=abcdef123 <input name="n" value="token=abcdef123"></label><select name="s"><option value="token=abcdef123">token=abcdef123</option></select></form>',
+    })
+    registry.addRequest('s1', 'p2', {
+      kind: 'plan', reviewId: 'r', title: 'token=abcdef123', planContent: 'token=abcdef123',
+      choices: [{ id: 'execute', label: 'token=abcdef123' }],
+    })
+    registry.applyEvent('s1', { kind: 'usage', usage: { costUsd: 0.4, contextPercent: 15, tokens: 1234, contextWindow: 8192 } })
+
+    const body = await (await req('/api/sessions/s1')).json()
+    const collect = (value: unknown): string[] =>
+      typeof value === 'string' ? [value] : Array.isArray(value) ? value.flatMap(collect) :
+        value && typeof value === 'object' ? Object.values(value).flatMap(collect) : []
+
+    expect(collect(body).some(text => text.includes('abcdef123'))).toBe(false)
+    expect(body.currentTool).toBe('bash token=[redacted]')
+    expect(body.tokens).toBe(1234)
+    expect(body.contextWindow).toBe(8192)
+    expect(body.todos[0].tasks[0].content).toBe('token=[redacted]')
+    expect(body.subagents[0].activity).toBe('bash token=[redacted]')
+    expect(body.requests.find((r: { requestId: string }) => r.requestId === 'q2').form.fields[0].value).toBe('token=[redacted]')
   })
 
 })
