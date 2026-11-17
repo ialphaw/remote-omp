@@ -100,4 +100,20 @@ describe('Hub', () => {
     expect(calls).not.toContain('offline:s1')
     expect(registry.get('s1')?.connected).toBe(true)
   })
+  test('switching sessions disconnects and unmaps the previous session', async () => {
+    const registry = new SessionRegistry()
+    const { front, calls } = fakeFront()
+    const hub = new Hub(registry, front, () => {})
+    const { conn } = wiredConn()
+    conn.sessionId = 's1'
+    hub.hello(conn, info)
+
+    conn.sessionId = 's2'
+    hub.hello(conn, { ...info, sessionId: 's2' })
+    await tick()
+
+    expect(registry.get('s1')?.connected).toBe(false)
+    expect(calls).toContain('offline:s1')
+    expect(await hub.sendCommand('s1', { kind: 'abort' })).toEqual({ ok: false, error: 'session offline' })
+  })
 })

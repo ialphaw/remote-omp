@@ -52,8 +52,8 @@ const HELP = [
 
 export class TelegramFront implements FrontLike {
   private readonly statusMsg = new Map<string, number>()
-  private readonly approvalMsg = new Map<string, { messageId: number; text: string }>()
-  private readonly requestMsg = new Map<string, { messageId: number; text: string; html: boolean }>()
+  private readonly approvalMsg = new Map<string, { sessionId: string; messageId: number; text: string }>()
+  private readonly requestMsg = new Map<string, { sessionId: string; messageId: number; text: string; html: boolean }>()
   private readonly awaitingRefine = new Map<string, string>()
   private readonly callbacks = new Map<string, CallbackAction>()
   private callbackSeq = 0
@@ -69,6 +69,7 @@ export class TelegramFront implements FrontLike {
 
   async sessionConnected(rec: SessionRecord): Promise<void> {
     const thread = await this.ensureTopic(rec)
+    await this.expireStaleMessages(rec.info.sessionId, thread)
     await this.send(thread, `🟢 remote on · ${rec.info.cwd} · ${rec.model}`, { notify: false })
   }
 
@@ -108,7 +109,7 @@ export class TelegramFront implements FrontLike {
           notify: true,
           keyboard: [[this.button('⏹ Stop', { sessionId: id, type: 'command', command: { kind: 'abort' } })]],
         })
-        this.approvalMsg.set(ev.toolCallId, { messageId, text })
+        this.approvalMsg.set(ev.toolCallId, { sessionId: id, messageId, text })
         return
       }
       case 'approval_resolved': {
@@ -144,7 +145,7 @@ export class TelegramFront implements FrontLike {
           })])
         : [[this.button('📱 Answer in app', { sessionId: id, type: 'open' })]]
       const messageId = await this.send(thread, text, { html: true, notify: true, keyboard })
-      this.requestMsg.set(req.requestId, { messageId, text, html: true })
+      this.requestMsg.set(req.requestId, { sessionId: id, messageId, text, html: true })
       return
     }
     const text = `📋 <b>${escapeHtml(rec.info.title)}</b> · plan review: ${escapeHtml(p.title)}\n\n${escapeHtml(redact(truncate(p.planContent, 3000)))}`
@@ -154,7 +155,7 @@ export class TelegramFront implements FrontLike {
         : this.button(c.label, { sessionId: id, type: 'command', command: { kind: 'resolve_plan', requestId: req.requestId, choice: c.id } }),
     ])
     const messageId = await this.send(thread, text, { html: true, notify: true, keyboard })
-    this.requestMsg.set(req.requestId, { messageId, text, html: true })
+    this.requestMsg.set(req.requestId, { sessionId: id, messageId, text, html: true })
   }
 
   async requestSettled(rec: SessionRecord, requestId: string, by: 'mac' | 'remote'): Promise<void> {
@@ -245,10 +246,10 @@ export class TelegramFront implements FrontLike {
       }
       case '/status':
         return void (await this.send(thread, rec ? this.statusLine(rec) : 'unknown session', { notify: false }))
+      case '/sessions':
+        return void (await this.send(thread, this.sessionsSummary(), { notify: false }))
       case '/remote_off':
         return this.run(sessionId, thread, { kind: 'remote_off' }, '📴 remote off')
-      default:
-        return void (await this.send(thread, HELP, { notify: false }))
     }
   }
 
@@ -338,6 +339,22 @@ export class TelegramFront implements FrontLike {
       if (oldest !== undefined) this.callbacks.delete(oldest)
     }
     return { text, callback_data: key }
+  }
+
+  private async expireStaleMessages(sessionId: string, thread: number): Promise<void> {
+    for (const [requestId, message] of this.requestMsg) {
+      if (message.sessionId !== sessionId) continue
+      this.requestMsg.delete(requestId)
+      await this.edit(thread, message.messageId, `${message.text}\n\n⚫ expired (reconnected)`, {
+        html: message.html,
+        keyboard: [],
+      })
+    }
+    for (const [toolCallId, message] of this.approvalMsg) {
+      if (message.sessionId !== sessionId) continue
+      this.approvalMsg.delete(toolCallId)
+      await this.edit(thread, message.messageId, `${message.text}\n⚫ expired (reconnected)`, { keyboard: [] })
+    }
   }
 
   private async ensureTopic(rec: SessionRecord): Promise<number> {

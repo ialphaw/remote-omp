@@ -2,6 +2,8 @@ import { describe, expect, test } from 'bun:test'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Hub } from '../../../src/daemon/hub'
+import { Conn } from '../../../src/daemon/socketServer'
 import { SessionRegistry } from '../../../src/daemon/registry'
 import { TelegramFront } from '../../../src/daemon/telegram/front'
 import type { BotApi } from '../../../src/daemon/telegram/api'
@@ -19,7 +21,7 @@ let ackFor: (c: Command) => Ack
 let menuTarget: string | null
 let nextMessageId: number
 
-function setup() {
+function setup(onCall: (method: string) => void = () => {}) {
   calls = []
   commands = []
   menuTarget = null
@@ -28,6 +30,7 @@ function setup() {
   const api = {
     call: async (method: string, params: Record<string, unknown> = {}) => {
       calls.push({ method, params })
+      onCall(method)
       if (method === 'createForumTopic') return { message_thread_id: 77, name: params.name }
       if (method === 'sendMessage') return { message_id: nextMessageId++ }
       return true
@@ -61,6 +64,47 @@ describe('topics and notifications', () => {
     expect(sent('createForumTopic')).toHaveLength(1)
     expect(sent('createForumTopic')[0]!.params).toEqual({ chat_id: CHAT, name: 'jange · jange' })
     expect(sent()[0]!.params).toMatchObject({ chat_id: CHAT, message_thread_id: 77, disable_notification: true })
+  })
+  test('reconnect expires old request and approval buttons', async () => {
+    const { front, registry } = setup()
+    const rec = registry.connect(info)
+    await front.sessionConnected(rec)
+    const req = registry.addRequest('s1', 'q1', { kind: 'ask', html: '<form></form>' })!
+    await front.request(rec, req)
+    const approval = { kind: 'approval_waiting' as const, toolCallId: 'tool1', toolName: 'bash' }
+    registry.applyEvent('s1', approval)
+    await front.sessionEvent(rec, approval)
+
+    registry.connect(info)
+    await front.sessionConnected(rec)
+
+    const edits = sent('editMessageText').map(call => call.params)
+    expect(edits).toHaveLength(2)
+    expect(edits.map(edit => String(edit.text))).toEqual([
+      expect.stringContaining('expired (reconnected)'),
+      expect.stringContaining('expired (reconnected)'),
+    ])
+    expect(edits.map(edit => edit.reply_markup)).toEqual([
+      { inline_keyboard: [] },
+      { inline_keyboard: [] },
+    ])
+  })
+  test('hello and an immediate event create only one topic', async () => {
+    let sends = 0
+    let resolveTwoSends!: () => void
+    const sentTwice = new Promise<void>(resolve => { resolveTwoSends = resolve })
+    const { front, registry } = setup(method => {
+      if (method === 'sendMessage' && ++sends === 2) resolveTwoSends()
+    })
+    const hub = new Hub(registry, front, () => {})
+    const conn = new Conn(() => {})
+    conn.sessionId = 's1'
+    hub.hello(conn, info)
+    hub.event(conn, { kind: 'run_start', at: 0 })
+
+    await sentTwice
+
+    expect(sent('createForumTopic')).toHaveLength(1)
   })
 
   test('run start posts a silent status message that later edits replace; turn done notifies', async () => {
@@ -231,6 +275,12 @@ describe('incoming updates', () => {
     const { front, registry } = setup()
     await front.sessionConnected(registry.connect(info))
     await front.handleUpdate(msg('/sessions'))
+    expect(lastText()).toContain('⚪ jange')
+  })
+  test('/sessions lists sessions inside a topic', async () => {
+    const { front, registry } = setup()
+    await front.sessionConnected(registry.connect(info))
+    await front.handleUpdate(msg('/sessions', 77))
     expect(lastText()).toContain('⚪ jange')
   })
   test('/loop starts and stops loop mode', async () => {
