@@ -1,0 +1,266 @@
+import { randomUUID } from 'node:crypto'
+import {
+  PROTOCOL_VERSION,
+  type Ack,
+  type Command,
+  type ExtToDaemon,
+  type RequestPayload,
+  type SessionEvent,
+  type SessionInfo,
+  type TodoPhase,
+} from '../protocol/messages'
+
+export interface Host {
+  sessionInfo(): SessionInfo
+  modes(): string
+  isIdle(): boolean
+  sendUserMessage(text: string): void
+  abort(): void
+  setModel(spec: string): Promise<string>
+  setThinking(level: string): void
+  compact(focus?: string): void
+  setMode(request: Record<string, unknown>): Promise<{ ok: boolean; message?: string }>
+  resolvePlan(reviewId: string, choice: string, feedback?: string): boolean
+  listModels(): string[]
+  contextPercent(): number | null
+  remoteOff(): void
+}
+
+export interface AgentMessageLike {
+  role?: string
+  content?: unknown
+  stopReason?: string
+  errorMessage?: string
+  usage?: { cost?: { total?: number } }
+}
+
+export function assistantText(m: AgentMessageLike | undefined): string {
+  if (!m) return ''
+  if (typeof m.content === 'string') return m.content
+  if (!Array.isArray(m.content)) return ''
+  return m.content
+    .filter((b): b is { type: 'text'; text: string } => !!b && b.type === 'text' && typeof b.text === 'string')
+    .map(b => b.text)
+    .join('\n')
+}
+
+export function summarizeToolArgs(input: unknown): string {
+  const o = (input ?? {}) as Record<string, unknown>
+  const pick = [o.command, o.path, o.file_path, o.pattern, o.query, o.url, o.i].find(v => typeof v === 'string')
+  const s = typeof pick === 'string' ? pick.replace(/\s+/g, ' ').trim() : ''
+  return s.length > 120 ? `${s.slice(0, 117)}...` : s
+}
+
+const SUMMARY_MAX = 800
+const PLAN_MAX = 20_000
+
+interface PendingAsk {
+  payload: RequestPayload
+  resolve: (answer: string) => void
+}
+
+interface PendingPlan {
+  reviewId: string
+  payload: RequestPayload
+}
+
+export class RemoteController {
+  private runStartedAt: number | null = null
+  private runCost = 0
+  private sessionCost = 0
+  private readonly asks = new Map<string, PendingAsk>()
+  private readonly plans = new Map<string, PendingPlan>()
+
+  constructor(
+    private readonly host: Host,
+    private readonly send: (m: ExtToDaemon) => void,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  hello(): void {
+    this.send({ type: 'hello', v: PROTOCOL_VERSION, session: this.host.sessionInfo() })
+    this.emitState()
+  }
+
+  resendPending(): void {
+    for (const [requestId, p] of this.asks) this.send({ type: 'request', requestId, payload: p.payload })
+    for (const [requestId, p] of this.plans) this.send({ type: 'request', requestId, payload: p.payload })
+  }
+
+  async handleCommand(commandId: string, command: Command): Promise<void> {
+    let ack: Ack
+    try {
+      ack = await this.run(command)
+    } catch (err) {
+      ack = { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+    this.send({ type: 'ack', commandId, ...ack })
+  }
+
+  private async run(c: Command): Promise<Ack> {
+    switch (c.kind) {
+      case 'prompt': {
+        const steered = !this.host.isIdle()
+        this.host.sendUserMessage(c.text)
+        this.event({ kind: 'user_message', text: c.text })
+        return { ok: true, data: { steered } }
+      }
+      case 'abort':
+        this.host.abort()
+        return { ok: true }
+      case 'set_model': {
+        const model = await this.host.setModel(c.spec)
+        this.emitState()
+        return { ok: true, data: { model } }
+      }
+      case 'set_thinking':
+        this.host.setThinking(c.level)
+        this.emitState()
+        return { ok: true }
+      case 'compact':
+        this.host.compact(c.focus)
+        return { ok: true }
+      case 'mode': {
+        const r = await this.host.setMode(c.request)
+        this.emitState()
+        return r.ok ? { ok: true, data: { message: r.message } } : { ok: false, error: r.message ?? 'mode change refused' }
+      }
+      case 'answer_ask': {
+        const p = this.asks.get(c.requestId)
+        if (!p) return { ok: false, error: 'question is no longer pending' }
+        this.asks.delete(c.requestId)
+        p.resolve(c.answer)
+        return { ok: true }
+      }
+      case 'resolve_plan': {
+        const p = this.plans.get(c.requestId)
+        if (!p) return { ok: false, error: 'plan review is no longer pending' }
+        if (!this.host.resolvePlan(p.reviewId, c.choice, c.feedback)) return { ok: false, error: `choice "${c.choice}" is not available` }
+        this.plans.delete(c.requestId)
+        return { ok: true }
+      }
+      case 'list_models':
+        return { ok: true, data: { models: this.host.listModels() } }
+      case 'remote_off':
+        this.host.remoteOff()
+        return { ok: true }
+    }
+  }
+
+  emitState(): void {
+    const s = this.host.sessionInfo()
+    this.event({ kind: 'state', model: s.model, thinking: s.thinking, modes: this.host.modes() })
+  }
+
+  onRunStart(): void {
+    this.runStartedAt = this.now()
+    this.runCost = 0
+    this.event({ kind: 'run_start', at: this.runStartedAt })
+  }
+
+  onUserInput(text: string): void {
+    if (text.trim()) this.event({ kind: 'user_message', text })
+  }
+
+  onTurnEnd(message: AgentMessageLike | undefined): void {
+    if (message?.role !== 'assistant') return
+    const cost = message.usage?.cost?.total ?? 0
+    this.runCost += cost
+    this.sessionCost += cost
+    const text = assistantText(message).trim()
+    if (text) this.event({ kind: 'assistant_message', text })
+    this.event({ kind: 'usage', usage: { costUsd: this.sessionCost, contextPercent: this.host.contextPercent() } })
+  }
+
+  onAgentEnd(messages: AgentMessageLike[] | undefined): void {
+    const list = messages ?? []
+    const lastAssistant = [...list].reverse().find(m => m.role === 'assistant')
+    if (lastAssistant?.stopReason === 'error') this.onError(lastAssistant.errorMessage ?? 'model request failed')
+    const withText = [...list].reverse().find(m => m.role === 'assistant' && assistantText(m).trim())
+    const fullText = withText ? assistantText(withText).trim() : ''
+    const durationMs = this.runStartedAt === null ? 0 : this.now() - this.runStartedAt
+    this.runStartedAt = null
+    const summary = fullText.length > SUMMARY_MAX ? `${fullText.slice(0, SUMMARY_MAX - 3)}...` : fullText
+    this.event({ kind: 'turn_done', summary, fullText, costUsd: this.runCost, durationMs })
+  }
+
+  onToolStart(toolCallId: string, toolName: string, input: unknown): void {
+    this.event({ kind: 'tool_start', toolCallId, toolName, summary: summarizeToolArgs(input) })
+  }
+
+  onToolEnd(toolCallId: string, toolName: string, isError: boolean): void {
+    this.event({ kind: 'tool_end', toolCallId, toolName, isError })
+  }
+
+  onTodos(details: unknown): void {
+    const phases = (details as { phases?: unknown } | undefined)?.phases
+    if (Array.isArray(phases)) this.event({ kind: 'todos', phases: phases as TodoPhase[] })
+  }
+
+  onApprovalRequested(e: { toolCallId: string; toolName: string }): void {
+    this.event({ kind: 'approval_waiting', toolCallId: e.toolCallId, toolName: e.toolName })
+  }
+
+  onApprovalResolved(e: { toolCallId: string; approved: boolean }): void {
+    this.event({ kind: 'approval_resolved', toolCallId: e.toolCallId, approved: e.approved })
+  }
+
+  onCompaction(phase: 'start' | 'end'): void {
+    this.event({ kind: 'compaction', phase })
+  }
+
+  onError(message: string): void {
+    this.event({ kind: 'error', message })
+  }
+
+  /**
+   * Holds the agent's ask call until the phone or the Mac answers. `waitDialog` must open a TUI dialog that
+   * closes when `signal` aborts; extension UI waits pause the 30 s tool_call budget.
+   */
+  async interceptAsk(
+    html: string,
+    waitDialog: (signal: AbortSignal) => Promise<string | undefined>,
+  ): Promise<{ block: true; reason: string } | undefined> {
+    const requestId = randomUUID()
+    const payload: RequestPayload = { kind: 'ask', html }
+    const ac = new AbortController()
+    const remote = new Promise<{ from: 'remote'; answer: string }>(resolve => {
+      this.asks.set(requestId, { payload, resolve: answer => resolve({ from: 'remote', answer }) })
+    })
+    this.send({ type: 'request', requestId, payload })
+    const local = waitDialog(ac.signal).then(() => ({ from: 'mac' as const }))
+    const first = await Promise.race([remote, local])
+    if (first.from === 'remote') {
+      ac.abort()
+      return { block: true, reason: `The user answered remotely (via Telegram):\n${first.answer}` }
+    }
+    this.asks.delete(requestId)
+    this.send({ type: 'request_settled', requestId, by: 'mac' })
+    return undefined
+  }
+
+  onPlanReviewRequested(e: { reviewId: string; title?: string; planContent?: string; choices?: { id: string; label: string }[] }): void {
+    const requestId = randomUUID()
+    const payload: RequestPayload = {
+      kind: 'plan',
+      reviewId: e.reviewId,
+      title: e.title ?? 'Plan review',
+      planContent: (e.planContent ?? '').slice(0, PLAN_MAX),
+      choices: (e.choices ?? []).filter(c => c.id !== 'save').map(c => ({ id: c.id, label: c.label })),
+    }
+    this.plans.set(requestId, { reviewId: e.reviewId, payload })
+    this.send({ type: 'request', requestId, payload })
+  }
+
+  onPlanReviewResolved(e: { reviewId: string; by?: string }): void {
+    for (const [requestId, p] of this.plans) {
+      if (p.reviewId !== e.reviewId) continue
+      this.plans.delete(requestId)
+      if (e.by !== 'extension') this.send({ type: 'request_settled', requestId, by: 'mac' })
+    }
+  }
+
+  private event(event: SessionEvent): void {
+    this.send({ type: 'event', event })
+  }
+}

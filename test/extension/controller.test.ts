@@ -1,0 +1,202 @@
+import { beforeEach, describe, expect, test } from 'bun:test'
+import { RemoteController, type Host } from '../../src/extension/controller'
+import type { ExtToDaemon } from '../../src/protocol/messages'
+
+function fakeHost(overrides: Partial<Host> = {}) {
+  const calls: unknown[][] = []
+  const host: Host = {
+    sessionInfo: () => ({ sessionId: 's1', title: 'jange', cwd: '/p/jange', model: 'anthropic/opus', thinking: 'high' }),
+    modes: () => 'none',
+    isIdle: () => true,
+    sendUserMessage: t => { calls.push(['sendUserMessage', t]) },
+    abort: () => { calls.push(['abort']) },
+    setModel: async s => { calls.push(['setModel', s]); return 'anthropic/haiku' },
+    setThinking: l => { calls.push(['setThinking', l]) },
+    compact: f => { calls.push(['compact', f]) },
+    setMode: async r => { calls.push(['setMode', r]); return { ok: true, message: 'plan on' } },
+    resolvePlan: (id, c, f) => { calls.push(['resolvePlan', id, c, f]); return true },
+    listModels: () => ['a/x', 'b/y'],
+    contextPercent: () => 42,
+    remoteOff: () => { calls.push(['remoteOff']) },
+    ...overrides,
+  }
+  return { host, calls }
+}
+
+let sent: ExtToDaemon[]
+const send = (m: ExtToDaemon) => { sent.push(m) }
+const acks = () => sent.filter(m => m.type === 'ack')
+const events = () => sent.flatMap(m => (m.type === 'event' ? [m.event] : []))
+
+beforeEach(() => { sent = [] })
+
+describe('commands', () => {
+  test('prompt sends a user message, reports steering state, and acks', async () => {
+    const { host, calls } = fakeHost({ isIdle: () => false })
+    const c = new RemoteController(host, send)
+    await c.handleCommand('c1', { kind: 'prompt', text: 'fix it' })
+    expect(calls).toEqual([['sendUserMessage', 'fix it']])
+    expect(events()).toEqual([{ kind: 'user_message', text: 'fix it' }])
+    expect(acks()).toEqual([{ type: 'ack', commandId: 'c1', ok: true, data: { steered: true } }])
+  })
+
+  test('set_model reports the resolved id and emits state', async () => {
+    const { host } = fakeHost()
+    const c = new RemoteController(host, send)
+    await c.handleCommand('c2', { kind: 'set_model', spec: 'haiku' })
+    expect(acks()[0]).toEqual({ type: 'ack', commandId: 'c2', ok: true, data: { model: 'anthropic/haiku' } })
+    expect(events()).toContainEqual({ kind: 'state', model: 'anthropic/opus', thinking: 'high', modes: 'none' })
+  })
+
+  test('host errors become failed acks', async () => {
+    const { host } = fakeHost({ setModel: async () => { throw new Error('no model matches "zzz"') } })
+    await new RemoteController(host, send).handleCommand('c3', { kind: 'set_model', spec: 'zzz' })
+    expect(acks()).toEqual([{ type: 'ack', commandId: 'c3', ok: false, error: 'no model matches "zzz"' }])
+  })
+
+  test('refused mode change becomes a failed ack', async () => {
+    const { host } = fakeHost({ setMode: async () => ({ ok: false, message: 'busy' }) })
+    await new RemoteController(host, send).handleCommand('c4', { kind: 'mode', request: { mode: 'plan', action: 'enter' } })
+    expect(acks()[0]).toMatchObject({ ok: false, error: 'busy' })
+  })
+
+  test('abort, thinking, compact, list_models, remote_off map to host calls', async () => {
+    const { host, calls } = fakeHost()
+    const c = new RemoteController(host, send)
+    await c.handleCommand('a', { kind: 'abort' })
+    await c.handleCommand('b', { kind: 'set_thinking', level: 'low' })
+    await c.handleCommand('c', { kind: 'compact', focus: 'tests' })
+    await c.handleCommand('d', { kind: 'list_models' })
+    await c.handleCommand('e', { kind: 'remote_off' })
+    expect(calls).toEqual([['abort'], ['setThinking', 'low'], ['compact', 'tests'], ['remoteOff']])
+    expect(acks().find(a => a.type === 'ack' && a.commandId === 'd')).toMatchObject({ ok: true, data: { models: ['a/x', 'b/y'] } })
+  })
+})
+
+describe('turn events', () => {
+  test('agent_end produces turn_done with last assistant text, cost and duration', () => {
+    let now = 1000
+    const { host } = fakeHost()
+    const c = new RemoteController(host, send, () => now)
+    c.onRunStart()
+    c.onTurnEnd({ role: 'assistant', content: [{ type: 'text', text: 'step one' }], usage: { cost: { total: 0.25 } } })
+    c.onTurnEnd({ role: 'assistant', content: [{ type: 'text', text: 'All done.' }, { type: 'toolCall' }], usage: { cost: { total: 0.5 } } })
+    now = 5000
+    c.onAgentEnd([
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: [{ type: 'text', text: 'All done.' }] },
+    ])
+    const done = events().find(e => e.kind === 'turn_done')
+    expect(done).toEqual({ kind: 'turn_done', summary: 'All done.', fullText: 'All done.', costUsd: 0.75, durationMs: 4000 })
+    expect(events()).toContainEqual({ kind: 'usage', usage: { costUsd: 0.75, contextPercent: 42 } })
+  })
+
+  test('summary is truncated to 800 chars', () => {
+    const { host } = fakeHost()
+    const c = new RemoteController(host, send)
+    c.onRunStart()
+    c.onAgentEnd([{ role: 'assistant', content: [{ type: 'text', text: 'x'.repeat(1000) }] }])
+    const done = events().find(e => e.kind === 'turn_done')
+    expect(done?.kind === 'turn_done' && done.summary.length).toBe(800)
+  })
+
+  test('an errored final assistant message emits an error event', () => {
+    const { host } = fakeHost()
+    const c = new RemoteController(host, send)
+    c.onRunStart()
+    c.onAgentEnd([{ role: 'assistant', content: [], stopReason: 'error', errorMessage: '529 overloaded' }])
+    expect(events()).toContainEqual({ kind: 'error', message: '529 overloaded' })
+  })
+
+  test('todo tool details become a todos event; other shapes are ignored', () => {
+    const { host } = fakeHost()
+    const c = new RemoteController(host, send)
+    c.onTodos({ phases: [{ name: 'P', tasks: [{ content: 'a', status: 'completed' }] }] })
+    c.onTodos({ nope: true })
+    expect(events()).toEqual([{ kind: 'todos', phases: [{ name: 'P', tasks: [{ content: 'a', status: 'completed' }] }] }])
+  })
+
+  test('tool start carries a short argument summary', () => {
+    const { host } = fakeHost()
+    new RemoteController(host, send).onToolStart('t1', 'bash', { command: 'bun test' })
+    expect(events()).toEqual([{ kind: 'tool_start', toolCallId: 't1', toolName: 'bash', summary: 'bun test' }])
+  })
+})
+
+describe('ask interception', () => {
+  test('a remote answer closes the Mac dialog and blocks with the answer', async () => {
+    const { host } = fakeHost()
+    const c = new RemoteController(host, send)
+    let aborted = false
+    const result = c.interceptAsk('<form></form>', signal => new Promise(resolve => {
+      signal.addEventListener('abort', () => { aborted = true; resolve(undefined) })
+    }))
+    const req = sent.find(m => m.type === 'request')
+    expect(req).toMatchObject({ type: 'request', payload: { kind: 'ask', html: '<form></form>' } })
+    const requestId = req?.type === 'request' ? req.requestId : ''
+    await c.handleCommand('c9', { kind: 'answer_ask', requestId, answer: 'User answers: {"a":"1"}' })
+    expect(await result).toEqual({ block: true, reason: 'The user answered remotely (via Telegram):\nUser answers: {"a":"1"}' })
+    expect(aborted).toBe(true)
+  })
+
+  test('"Answer here instead" lets the native ask run and settles as mac', async () => {
+    const { host } = fakeHost()
+    const c = new RemoteController(host, send)
+    const result = await c.interceptAsk('<form></form>', async () => 'Answer here instead')
+    expect(result).toBeUndefined()
+    const req = sent.find(m => m.type === 'request')
+    const requestId = req?.type === 'request' ? req.requestId : ''
+    expect(sent).toContainEqual({ type: 'request_settled', requestId, by: 'mac' })
+    await c.handleCommand('late', { kind: 'answer_ask', requestId, answer: 'x' })
+    expect(acks().at(-1)).toMatchObject({ ok: false, error: 'question is no longer pending' })
+  })
+
+  test('resendPending re-sends open requests after a reconnect', () => {
+    const { host } = fakeHost()
+    const c = new RemoteController(host, send)
+    void c.interceptAsk('<form>q</form>', () => new Promise(() => {}))
+    sent = []
+    c.resendPending()
+    expect(sent).toMatchObject([{ type: 'request', payload: { kind: 'ask', html: '<form>q</form>' } }])
+  })
+})
+
+describe('plan review', () => {
+  test('forwards the review without the save choice and resolves by choice id', async () => {
+    const { host, calls } = fakeHost()
+    const c = new RemoteController(host, send)
+    c.onPlanReviewRequested({
+      reviewId: 'r1', title: 'Plan', planContent: '# do it',
+      choices: [{ id: 'execute', label: 'Execute' }, { id: 'save', label: 'Save' }, { id: 'refine', label: 'Refine' }],
+    })
+    const req = sent.find(m => m.type === 'request')
+    expect(req).toMatchObject({ payload: { kind: 'plan', reviewId: 'r1', choices: [{ id: 'execute', label: 'Execute' }, { id: 'refine', label: 'Refine' }] } })
+    const requestId = req?.type === 'request' ? req.requestId : ''
+    await c.handleCommand('p1', { kind: 'resolve_plan', requestId, choice: 'refine', feedback: 'smaller steps' })
+    expect(calls).toContainEqual(['resolvePlan', 'r1', 'refine', 'smaller steps'])
+    expect(acks().at(-1)).toMatchObject({ ok: true })
+  })
+
+  test('a review resolved on the Mac settles as mac', () => {
+    const { host } = fakeHost()
+    const c = new RemoteController(host, send)
+    c.onPlanReviewRequested({ reviewId: 'r2', choices: [] })
+    const req = sent.find(m => m.type === 'request')
+    const requestId = req?.type === 'request' ? req.requestId : ''
+    c.onPlanReviewResolved({ reviewId: 'r2', by: 'local' })
+    expect(sent).toContainEqual({ type: 'request_settled', requestId, by: 'mac' })
+  })
+})
+
+describe('approvals', () => {
+  test('approval events are forwarded', () => {
+    const { host } = fakeHost()
+    const c = new RemoteController(host, send)
+    c.onApprovalRequested({ toolCallId: 't', toolName: 'bash' })
+    c.onApprovalResolved({ toolCallId: 't', approved: true })
+    expect(events()).toEqual([
+      { kind: 'approval_waiting', toolCallId: 't', toolName: 'bash' },
+      { kind: 'approval_resolved', toolCallId: 't', approved: true },
+    ])
+  })
+})
