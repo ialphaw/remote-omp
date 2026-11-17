@@ -27,6 +27,8 @@ button.active { background: var(--btn); color: var(--btn-fg); }
 .item.user { background: var(--btn); color: var(--btn-fg); margin-left: 40px; }
 .item.assistant { background: var(--card); margin-right: 20px; }
 .item.tool { font-family: ui-monospace, monospace; font-size: 12px; color: var(--hint); padding: 2px 10px; }
+.item.tool summary { cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item.tool pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto; margin: 8px 0; }
 .item.notice { font-size: 13px; color: var(--hint); text-align: center; }
 .item.error { color: var(--danger); }
 .composer { position: fixed; bottom: 0; left: 0; right: 0; display: flex; gap: 6px; padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); background: var(--bg); border-top: 1px solid var(--card); }

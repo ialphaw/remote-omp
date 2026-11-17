@@ -5,7 +5,7 @@ const initData = (tg && tg.initData) || ''
 const THINKING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh']
 const DOT = { working: '🟢', idle: '⚪', waiting: '❓', offline: '⚫' }
 
-const state = { view: 'list', sessionId: null, tab: 'chat', sessions: [], detail: null, sheet: false, models: null, error: null, targetApplied: false, openSub: null }
+const state = { view: 'list', sessionId: null, tab: 'chat', sessions: [], detail: null, sheet: false, models: null, error: null, targetApplied: false, openSub: null, composerDraft: '', askDraftRequestId: null }
 
 function h(tag, attrs, ...children) {
   const el = document.createElement(tag)
@@ -79,7 +79,7 @@ function viewRequest(d) {
         }, c.label)))))
       continue
     }
-    const form = h('form', { onsubmit: async e => {
+    const form = h('form', { oninput: () => { state.askDraftRequestId = r.requestId }, onchange: () => { state.askDraftRequestId = r.requestId }, onsubmit: async e => {
       e.preventDefault()
       const values = {}
       for (const f of r.form.fields) {
@@ -89,8 +89,8 @@ function viewRequest(d) {
       }
       try {
         const ack = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/ask/${encodeURIComponent(r.requestId)}`, { values })
+        if (ack.ok) state.askDraftRequestId = null
         toast(ack.ok ? '✓ answered' : `✗ ${ack.error}`)
-        await refresh()
       } catch (err) { toast(`✗ ${err.message}`) }
     } },
       ...r.form.intro.map(p => h('p', {}, p)),
@@ -121,7 +121,14 @@ function viewSession() {
   let body
   if (state.tab === 'chat') {
     body = h('div', { class: 'timeline' },
-      ...d.timeline.map(i => h('div', { class: `item ${i.kind}${i.isError ? ' error' : ''}` }, i.text)),
+      ...d.timeline.map(i => {
+        const className = `item ${i.kind}${i.isError ? ' error' : ''}`
+        if (i.kind !== 'tool') return h('div', { class: className }, i.text)
+        const summary = i.text.replace(/\s+/g, ' ')
+        return h('details', { class: className },
+          h('summary', {}, summary.length > 120 ? `${summary.slice(0, 119)}…` : summary),
+          h('pre', { class: 'tool-full' }, i.text))
+      }),
       d.status === 'working' ? h('div', { class: 'item notice' }, `⏳ working${d.currentTool ? ` · 🔧 ${d.currentTool}` : ''}`) : null)
   } else if (state.tab === 'activity') {
     const tasks = d.todos.flatMap(p => p.tasks.map(t => ({ ...t, phase: p.name })))
@@ -139,14 +146,22 @@ function viewSession() {
   } else {
     body = h('div', { class: 'card' },
       h('div', {}, `Model: ${d.model}`), h('div', {}, `Thinking: ${d.thinking}`), h('div', {}, `Modes: ${d.modes}`),
-      h('div', {}, `Cost: ${fmtCost(d.costUsd)}`), h('div', { class: 'muted' }, d.cwd),
+      h('div', {}, `Cost: ${fmtCost(d.costUsd)}`),
+      d.tokens == null ? null : h('div', {}, `Tokens: ${d.tokens}${d.contextWindow == null ? '' : ` / ${d.contextWindow}`}`),
+      h('div', { class: 'muted' }, d.cwd),
       d.contextPercent == null ? null : h('div', {}, `Context ${Math.round(d.contextPercent)}%`, h('div', { class: 'bar' }, h('div', { style: `width:${Math.min(100, d.contextPercent)}%` }))))
   }
-  const input = h('textarea', { placeholder: d.status === 'offline' ? 'Session offline' : (d.status === 'working' ? 'Steer the running turn…' : 'Prompt…'), disabled: d.status === 'offline' })
+  const input = h('textarea', {
+    placeholder: d.status === 'offline' ? 'Session offline' : (d.status === 'working' ? 'Steer the running turn…' : 'Prompt…'),
+    disabled: d.status === 'offline',
+    oninput: e => { state.composerDraft = e.target.value },
+  })
+  input.value = state.composerDraft
   const composer = h('div', { class: 'composer' }, input, h('button', { class: 'primary', disabled: d.status === 'offline', onclick: async () => {
     const text = input.value.trim()
     if (!text) return
     input.value = ''
+    state.composerDraft = ''
     await command({ kind: 'prompt', text }, d.status === 'working' ? '↪ steered' : '▶ sent')
   } }, 'Send'))
   return [header, ...viewRequest(d), tabs, body, composer, state.sheet ? viewSheet(d) : null]
@@ -185,6 +200,15 @@ function render() {
   app.replaceChildren(...nodes.filter(Boolean))
   if (tg && tg.BackButton) { if (state.view === 'session') tg.BackButton.show(); else tg.BackButton.hide() }
 }
+function preserveEditing() {
+  const app = document.getElementById('app')
+  const active = document.activeElement
+  const tag = String(active && active.tagName || '').toUpperCase()
+  const focusedControl = app.contains(active) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)
+  const askStillPending = state.askDraftRequestId && state.detail?.requests.some(r => r.requestId === state.askDraftRequestId)
+  return focusedControl || Boolean(state.composerDraft) || Boolean(askStillPending)
+}
+
 
 async function refresh() {
   try {
@@ -197,15 +221,17 @@ async function refresh() {
       }
       state.targetApplied = true
     } else {
-      state.detail = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}`)
+      const detail = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}`)
+      state.detail = detail
+      if (state.askDraftRequestId && !detail.requests.some(r => r.requestId === state.askDraftRequestId)) state.askDraftRequestId = null
     }
     state.error = null
   } catch (e) { state.error = e.message }
-  if (!state.sheet || state.view !== 'session') render()
+  if ((!state.sheet || state.view !== 'session') && (state.view !== 'session' || !preserveEditing())) render()
 }
 
-function open(id) { state.view = 'session'; state.sessionId = id; state.detail = null; state.models = null; state.tab = 'chat'; render(); return refresh() }
-function back() { state.view = 'list'; state.sessionId = null; state.detail = null; state.sheet = false; render(); return refresh() }
+function open(id) { state.view = 'session'; state.sessionId = id; state.detail = null; state.models = null; state.tab = 'chat'; state.composerDraft = ''; state.askDraftRequestId = null; render(); return refresh() }
+function back() { state.view = 'list'; state.sessionId = null; state.detail = null; state.sheet = false; state.composerDraft = ''; state.askDraftRequestId = null; render(); return refresh() }
 
 if (tg && tg.BackButton) tg.BackButton.onClick(back)
 setInterval(() => { if (document.visibilityState === 'visible') refresh() }, 2500)
