@@ -105,7 +105,7 @@ export class SessionRegistry {
     return [...this.sessions.values()].sort((a, b) => b.lastActivity - a.lastActivity)
   }
 
-  applyEvent(sessionId: string, ev: SessionEvent | { kind: never }): SessionRecord | undefined {
+  applyEvent(sessionId: string, ev: SessionEvent): SessionRecord | undefined {
     const rec = this.sessions.get(sessionId)
     if (!rec) return undefined
     const now = this.now()

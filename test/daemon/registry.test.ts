@@ -66,6 +66,6 @@ describe('SessionRegistry', () => {
     now = 2
     r.connect({ ...info, sessionId: 's2' })
     expect(r.list().map(x => x.info.sessionId)).toEqual(['s2', 's1'])
-    expect(r.applyEvent('nope', { kind: 'abort' as never })).toBeUndefined()
+    expect(r.applyEvent('nope', { kind: 'user_message', text: 'x' })).toBeUndefined()
   })
 })
