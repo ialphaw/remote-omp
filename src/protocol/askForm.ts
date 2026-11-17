@@ -23,6 +23,24 @@ export interface AskForm {
 export type AskValues = Record<string, string | string[]>
 
 const clean = (s: string) => s.replace(/\s+/g, ' ').trim()
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: '&',
+  apos: "'",
+  gt: '>',
+  lt: '<',
+  nbsp: '\u00a0',
+  quot: '"',
+}
+
+function cleanText(text: string): string {
+  return clean(text.replace(/&(#(?:x[0-9a-f]+|\d+)|[a-z]+);/gi, (entity, name: string) => {
+    if (name[0] !== '#') return NAMED_ENTITIES[name.toLowerCase()] ?? entity
+    const hex = name[1]?.toLowerCase() === 'x'
+    const point = Number.parseInt(name.slice(hex ? 2 : 1), hex ? 16 : 10)
+    if (!Number.isInteger(point) || point < 0 || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff)) return entity
+    return String.fromCodePoint(point)
+  }))
+}
 
 interface LabelState {
   text: string
@@ -45,7 +63,7 @@ export async function parseAskForm(html: string): Promise<AskForm> {
   const field = (name: string, kind: AskFieldKind): AskField => {
     let f = byName.get(name)
     if (!f) {
-      const fromLegend = inFieldset && legend ? clean(legend) : ''
+      const fromLegend = inFieldset && legend ? cleanText(legend) : ''
       f = { name, kind, label: fromLegend || name, options: [], value: '', required: false }
       byName.set(name, f)
       form.fields.push(f)
@@ -83,7 +101,7 @@ export async function parseAskForm(html: string): Promise<AskForm> {
         if (inFieldset) return
         para = { text: '' }
         el.onEndTag(() => {
-          const s = para ? clean(para.text) : ''
+          const s = para ? cleanText(para.text) : ''
           if (s) form.intro.push(s)
           para = null
         })
@@ -99,9 +117,9 @@ export async function parseAskForm(html: string): Promise<AskForm> {
           const l = label
           label = null
           if (!l) return
-          if (l.option) l.option.label = clean(l.text) || l.option.value
+          if (l.option) l.option.label = cleanText(l.text) || l.option.value
           else if (l.field) {
-            const before = clean(l.text.slice(0, l.cutAt ?? l.text.length))
+            const before = cleanText(l.text.slice(0, l.cutAt ?? l.text.length))
             if (before && !(l.field.kind === 'radio' || l.field.kind === 'checkbox')) l.field.label = before
           }
         })
@@ -161,7 +179,7 @@ export async function parseAskForm(html: string): Promise<AskForm> {
         option = o
         el.onEndTag(() => {
           if (option) {
-            option.label = clean(option.label) || option.value
+            option.label = cleanText(option.label) || option.value
             if (!option.value) option.value = option.label
           }
           option = null

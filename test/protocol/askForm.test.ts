@@ -49,6 +49,14 @@ describe('parseAskForm', () => {
       { value: 'prod', label: 'prod', checked: true },
     ])
   })
+  test('decodes named and numeric HTML entities in visible text', async () => {
+    const form = await parseAskForm('<form><p>A &amp; B and It&#39;s ready</p><fieldset><legend>Store &amp; cache</legend><label><input type="radio" name="s" value="redis"> Tom &amp; Jerry</label><label><input type="radio" name="s" value="other"> R&#x26;D</label></fieldset></form>')
+    expect(form.intro).toEqual(["A & B and It's ready"])
+    expect(form.fields[0]).toMatchObject({
+      label: 'Store & cache',
+      options: [{ label: 'Tom & Jerry' }, { label: 'R&D' }],
+    })
+  })
 })
 
 describe('helpers', () => {
