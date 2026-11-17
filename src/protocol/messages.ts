@@ -1,0 +1,123 @@
+export const PROTOCOL_VERSION = 1
+
+export interface SessionInfo {
+  sessionId: string
+  title: string
+  cwd: string
+  model: string
+  thinking: string
+}
+
+export interface Usage {
+  costUsd: number
+  contextPercent: number | null
+}
+
+export interface TodoTask {
+  content: string
+  status: string
+}
+
+export interface TodoPhase {
+  name: string
+  tasks: TodoTask[]
+}
+
+export type SessionEvent =
+  | { kind: 'run_start'; at: number }
+  | { kind: 'user_message'; text: string }
+  | { kind: 'assistant_message'; text: string }
+  | { kind: 'tool_start'; toolCallId: string; toolName: string; summary: string }
+  | { kind: 'tool_end'; toolCallId: string; toolName: string; isError: boolean }
+  | { kind: 'todos'; phases: TodoPhase[] }
+  | { kind: 'usage'; usage: Usage }
+  | { kind: 'state'; model: string; thinking: string; modes: string }
+  | { kind: 'error'; message: string }
+  | { kind: 'approval_waiting'; toolCallId: string; toolName: string }
+  | { kind: 'approval_resolved'; toolCallId: string; approved: boolean }
+  | { kind: 'compaction'; phase: 'start' | 'end' }
+  | { kind: 'turn_done'; summary: string; fullText: string; costUsd: number; durationMs: number }
+
+export interface PlanChoice {
+  id: string
+  label: string
+}
+
+export type RequestPayload =
+  | { kind: 'ask'; html: string }
+  | { kind: 'plan'; reviewId: string; title: string; planContent: string; choices: PlanChoice[] }
+
+export type Command =
+  | { kind: 'prompt'; text: string }
+  | { kind: 'abort' }
+  | { kind: 'set_model'; spec: string }
+  | { kind: 'set_thinking'; level: string }
+  | { kind: 'compact'; focus?: string }
+  | { kind: 'mode'; request: Record<string, unknown> }
+  | { kind: 'answer_ask'; requestId: string; answer: string }
+  | { kind: 'resolve_plan'; requestId: string; choice: string; feedback?: string }
+  | { kind: 'list_models' }
+  | { kind: 'remote_off' }
+
+export const COMMAND_KINDS: ReadonlySet<string> = new Set([
+  'prompt', 'abort', 'set_model', 'set_thinking', 'compact', 'mode', 'answer_ask', 'resolve_plan', 'list_models', 'remote_off',
+])
+
+export interface Ack {
+  ok: boolean
+  error?: string
+  data?: unknown
+}
+
+export type ExtToDaemon =
+  | { type: 'hello'; v: number; session: SessionInfo }
+  | { type: 'event'; event: SessionEvent }
+  | { type: 'request'; requestId: string; payload: RequestPayload }
+  | { type: 'request_settled'; requestId: string; by: 'mac' | 'remote' }
+  | ({ type: 'ack'; commandId: string } & Ack)
+  | { type: 'bye' }
+
+export type DaemonToExt = { type: 'command'; commandId: string; command: Command }
+
+const EXT_TYPES: ReadonlySet<string> = new Set(['hello', 'event', 'request', 'request_settled', 'ack', 'bye'])
+const DAEMON_TYPES: ReadonlySet<string> = new Set(['command'])
+const MAX_LINE = 4 * 1024 * 1024
+
+export function encode(msg: ExtToDaemon | DaemonToExt): string {
+  return JSON.stringify(msg) + '\n'
+}
+
+export class LineDecoder<T extends { type: string }> {
+  private buf = ''
+
+  constructor(private readonly allowed: ReadonlySet<string>) {}
+
+  push(chunk: string): { messages: T[]; errors: string[] } {
+    this.buf += chunk
+    const messages: T[] = []
+    const errors: string[] = []
+    let nl: number
+    while ((nl = this.buf.indexOf('\n')) >= 0) {
+      const line = this.buf.slice(0, nl)
+      this.buf = this.buf.slice(nl + 1)
+      if (!line.trim()) continue
+      let parsed: { type?: unknown }
+      try {
+        parsed = JSON.parse(line) as { type?: unknown }
+      } catch {
+        errors.push('invalid JSON line')
+        continue
+      }
+      if (typeof parsed?.type === 'string' && this.allowed.has(parsed.type)) messages.push(parsed as T)
+      else errors.push(`unknown message type: ${String(parsed?.type)}`)
+    }
+    if (this.buf.length > MAX_LINE) {
+      this.buf = ''
+      errors.push('line too long; buffer dropped')
+    }
+    return { messages, errors }
+  }
+}
+
+export const extDecoder = () => new LineDecoder<ExtToDaemon>(EXT_TYPES)
+export const daemonDecoder = () => new LineDecoder<DaemonToExt>(DAEMON_TYPES)
