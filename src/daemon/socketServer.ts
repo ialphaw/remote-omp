@@ -55,9 +55,18 @@ export class Conn {
   }
 }
 
+export class SocketInputDecoder {
+  private readonly text = new TextDecoder()
+  private readonly lines = extDecoder()
+
+  push(chunk: Uint8Array) {
+    return this.lines.push(this.text.decode(chunk, { stream: true }))
+  }
+}
+
 interface SocketData {
   conn: Conn
-  decoder: ReturnType<typeof extDecoder>
+  decoder: SocketInputDecoder
 }
 
 export function startSocketServer(path: string, handlers: ConnectionHandlers, log: (m: string) => void): { stop(): void } {
@@ -68,11 +77,11 @@ export function startSocketServer(path: string, handlers: ConnectionHandlers, lo
     unix: path,
     socket: {
       open(s) {
-        s.data = { conn: new Conn(text => void s.write(text)), decoder: extDecoder() }
+        s.data = { conn: new Conn(text => void s.write(text)), decoder: new SocketInputDecoder() }
       },
       data(s, buf) {
         const { conn, decoder } = s.data
-        const { messages, errors } = decoder.push(buf.toString())
+        const { messages, errors } = decoder.push(buf)
         for (const e of errors) log(`socket: ${e}`)
         for (const m of messages) {
           if (m.type === 'hello') {
