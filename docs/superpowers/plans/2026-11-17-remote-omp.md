@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- OMP version: 18.22.0. Extension API usage limited to what the spec's "API spike results" lists, plus event field names marked `[verify live]` in Task 4, which Task 12 confirms.
+- OMP version: 18.22.0. Extension API usage limited to what the spec's "API spike results" lists plus the spike-verified event fields and subagent behaviour quoted in Task 4 Step 6 and Task 12.
 - Extension acts only when `ctx.mode === "tui"` and `ctx.agent.kind === "main"` (override for tests: env `REMOTE_OMP_ALLOW_RPC=1` also accepts `ctx.mode === "rpc"`).
 - Extension must never block or crash the session: all raw timers wrapped in try/catch; `tool_call` waits only while a `ctx.ui.select` dialog is open.
 - Socket: `~/.omp/remote/daemon.sock`, mode `0600`; directory `~/.omp/remote` mode `0700`.
@@ -1396,7 +1396,7 @@ export interface PiLike {
 
 - [ ] **Step 6: Implement** `src/extension/index.ts`
 
-Event payload fields marked `[verify live]` are not covered by the spike; Task 12 Step 3 confirms them and fixes this file if a name differs.
+OMP re-runs the extension factory for every subagent session (spike-verified: subagents fire `session_start`/`agent_start`/`agent_end` with `ctx.agent.kind === "sub"`); only module-level variables are shared across those runs. Remote state therefore lives at module level, and the host adapter always uses the **main** session's `pi`/`ctx`. Event fields used below are spike-verified: `tool_execution_start {toolCallId, toolName, args, intent}`, `tool_execution_end {toolCallId, toolName, result, isError}`, `tool_result {toolName, toolCallId, input, content, details, isError}`.
 
 ```ts
 import { basename } from 'node:path'
@@ -1415,125 +1415,135 @@ const STATUS_TEXT: Record<BridgeState, string | undefined> = {
 
 const modelId = (m: { provider: string; id: string } | undefined) => (m ? `${m.provider}/${m.id}` : 'unknown')
 
-export default function remoteOmp(pi: PiLike) {
-  let ctx: CtxLike | null = null
-  let ctl: RemoteController | null = null
-  let bridge: Bridge | null = null
+// Module-level: shared by the main session and every subagent session in this OMP process.
+let remote: { ctl: RemoteController; bridge: Bridge } | null = null
+let mainCtx: CtxLike | null = null
+let mainPi: PiLike | null = null
 
-  const eligible = (c: CtxLike) =>
-    c.agent?.kind === 'main' && (c.mode === 'tui' || (process.env.REMOTE_OMP_ALLOW_RPC === '1' && c.mode === 'rpc'))
-  const track = (c: CtxLike) => {
-    if (eligible(c)) ctx = c
-  }
-  const live = () => (ctl && bridge ? ctl : null)
+export const isMain = (c: CtxLike | undefined): c is CtxLike =>
+  !!c && c.agent?.kind === 'main' && (c.mode === 'tui' || (process.env.REMOTE_OMP_ALLOW_RPC === '1' && c.mode === 'rpc'))
+export const live = () => remote?.ctl ?? null
 
-  const need = (): CtxLike => {
-    if (!ctx) throw new Error('session context not ready')
-    return ctx
-  }
+function need(): { c: CtxLike; p: PiLike } {
+  if (!mainCtx || !mainPi) throw new Error('session context not ready')
+  return { c: mainCtx, p: mainPi }
+}
 
-  const host: Host = {
-    sessionInfo: () => {
-      const c = need()
-      return {
-        sessionId: c.sessionManager.getSessionId(),
-        title: pi.getSessionName?.() || basename(c.cwd),
-        cwd: c.cwd,
-        model: modelId(c.models.current()),
-        thinking: pi.getThinkingLevel(),
+const host: Host = {
+  sessionInfo: () => {
+    const { c, p } = need()
+    return {
+      sessionId: c.sessionManager.getSessionId(),
+      title: p.getSessionName?.() || basename(c.cwd),
+      cwd: c.cwd,
+      model: modelId(c.models.current()),
+      thinking: p.getThinkingLevel(),
+    }
+  },
+  modes: () => {
+    const s = need().c.sessionModes?.getState() ?? {}
+    const active = ['plan', 'goal', 'vibe', 'loop'].filter(k => {
+      const v = s[k] as unknown
+      const status = typeof v === 'string' ? v : (v as { status?: string } | undefined)?.status
+      return status === 'active'
+    })
+    return active.join(',') || 'none'
+  },
+  isIdle: () => need().c.isIdle(),
+  sendUserMessage: text => need().p.sendUserMessage(text),
+  abort: () => need().c.abort(),
+  setModel: async spec => {
+    const { c, p } = need()
+    const model = c.models.resolve(spec)
+    if (!model) throw new Error(`no model matches "${spec}"`)
+    const ok = await p.setModel(model)
+    if (ok === false) throw new Error(`could not switch to ${modelId(model)} (missing credentials?)`)
+    return modelId(model)
+  },
+  setThinking: level => need().p.setThinkingLevel(level),
+  compact: focus => {
+    const { c } = need()
+    Promise.resolve(focus ? c.compact(focus) : c.compact()).catch(err =>
+      live()?.onError(`compact failed: ${err instanceof Error ? err.message : String(err)}`),
+    )
+  },
+  setMode: async request => {
+    const modes = need().c.sessionModes
+    if (!modes) return { ok: false, message: 'mode control needs the interactive TUI' }
+    const r = await modes.set(request)
+    return { ok: r.ok, message: r.message }
+  },
+  resolvePlan: (reviewId, choice, feedback) => need().c.resolvePlanReview(reviewId, choice, feedback ? { feedback } : undefined),
+  listModels: () => need().c.models.list().map(modelId),
+  contextPercent: () => {
+    const u = need().c.getContextUsage?.()
+    if (typeof u?.percent === 'number') return u.percent
+    if (u?.tokens && u.contextWindow) return (100 * u.tokens) / u.contextWindow
+    return null
+  },
+  remoteOff: () => {
+    setTimeout(() => {
+      try {
+        turnOff()
+      } catch (err) {
+        console.error('[remote-omp] remote off failed', err)
+      }
+    }, 50)
+  },
+}
+
+function turnOn(c: CtxLike): string {
+  if (remote) return 'remote is already on'
+  const ctl = new RemoteController(host, m => {
+    remote?.bridge.send(m)
+  })
+  const bridge = new Bridge({
+    path: socketPath(),
+    onCommand: (id, command) => {
+      void ctl.handleCommand(id, command)
+    },
+    onConnected: () => {
+      ctl.hello()
+      ctl.resendPending()
+    },
+    onState: state => {
+      c.ui.setStatus?.(STATUS_KEY, STATUS_TEXT[state])
+      if (state === 'failed') {
+        c.ui.notify('remote-omp daemon not reachable; /remote is off', 'warning')
+        remote = null
       }
     },
-    modes: () => {
-      const s = need().sessionModes?.getState() ?? {}
-      const active = ['plan', 'goal', 'vibe', 'loop'].filter(k => {
-        const v = s[k] as unknown
-        const status = typeof v === 'string' ? v : (v as { status?: string } | undefined)?.status
-        return status === 'active'
-      })
-      return active.join(',') || 'none'
-    },
-    isIdle: () => need().isIdle(),
-    sendUserMessage: text => pi.sendUserMessage(text),
-    abort: () => need().abort(),
-    setModel: async spec => {
-      const model = need().models.resolve(spec)
-      if (!model) throw new Error(`no model matches "${spec}"`)
-      const ok = await pi.setModel(model)
-      if (ok === false) throw new Error(`could not switch to ${modelId(model)} (missing credentials?)`)
-      return modelId(model)
-    },
-    setThinking: level => pi.setThinkingLevel(level),
-    compact: focus => {
-      Promise.resolve(focus ? need().compact(focus) : need().compact()).catch(err =>
-        live()?.onError(`compact failed: ${err instanceof Error ? err.message : String(err)}`),
-      )
-    },
-    setMode: async request => {
-      const modes = need().sessionModes
-      if (!modes) return { ok: false, message: 'mode control needs the interactive TUI' }
-      const r = await modes.set(request)
-      return { ok: r.ok, message: r.message }
-    },
-    resolvePlan: (reviewId, choice, feedback) => need().resolvePlanReview(reviewId, choice, feedback ? { feedback } : undefined),
-    listModels: () => need().models.list().map(modelId),
-    contextPercent: () => {
-      const u = need().getContextUsage?.()
-      if (typeof u?.percent === 'number') return u.percent
-      if (u?.tokens && u.contextWindow) return (100 * u.tokens) / u.contextWindow
-      return null
-    },
-    remoteOff: () => {
-      setTimeout(() => {
-        try {
-          turnOff()
-        } catch (err) {
-          console.error('[remote-omp] remote off failed', err)
-        }
-      }, 50)
-    },
-  }
+  })
+  remote = { ctl, bridge }
+  bridge.start()
+  return 'remote on — connecting to the daemon'
+}
 
-  function turnOn(c: CtxLike): string {
-    if (bridge) return 'remote is already on'
-    const controller = new RemoteController(host, m => {
-      bridge?.send(m)
-    })
-    ctl = controller
-    bridge = new Bridge({
-      path: socketPath(),
-      onCommand: (id, command) => {
-        void controller.handleCommand(id, command)
-      },
-      onConnected: () => {
-        controller.hello()
-        controller.resendPending()
-      },
-      onState: state => {
-        c.ui.setStatus?.(STATUS_KEY, STATUS_TEXT[state])
-        if (state === 'failed') {
-          c.ui.notify('remote-omp daemon not reachable; /remote is off', 'warning')
-          ctl = null
-          bridge = null
-        }
-      },
-    })
-    bridge.start()
-    return 'remote on — connecting to the daemon'
-  }
+function turnOff(): void {
+  const r = remote
+  remote = null
+  r?.bridge.send({ type: 'bye' })
+  r?.bridge.stop()
+  mainCtx?.ui.setStatus?.(STATUS_KEY, undefined)
+}
 
-  function turnOff(): void {
-    bridge?.send({ type: 'bye' })
-    bridge?.stop()
-    bridge = null
-    ctl = null
-    ctx?.ui.setStatus?.(STATUS_KEY, undefined)
+export default function remoteOmp(pi: PiLike) {
+  const track = (c: CtxLike | undefined) => {
+    if (isMain(c)) {
+      mainCtx = c
+      mainPi = pi
+    }
+  }
+  const main = (c: CtxLike | undefined) => {
+    track(c)
+    return isMain(c) ? live() : null
   }
 
   pi.registerCommand('remote', {
     description: 'Control this session from Telegram: /remote on | off | status',
     handler: async (args, c) => {
       track(c)
-      if (!eligible(c)) {
+      if (!isMain(c)) {
         c.ui.notify('/remote works only in the main interactive session', 'warning')
         return
       }
@@ -1542,69 +1552,45 @@ export default function remoteOmp(pi: PiLike) {
       else if (arg === 'off') {
         turnOff()
         c.ui.notify('remote off', 'info')
-      } else if (arg === 'status') c.ui.notify(bridge ? (bridge.connected ? 'remote on (connected)' : 'remote on (connecting…)') : 'remote off', 'info')
+      } else if (arg === 'status') c.ui.notify(remote ? (remote.bridge.connected ? 'remote on (connected)' : 'remote on (connecting…)') : 'remote off', 'info')
       else c.ui.notify('usage: /remote on | off | status', 'warning')
     },
   })
 
   pi.on('session_start', (_e, c) => track(c))
-  pi.on('session_switch', (_e, c) => {
-    track(c)
-    live()?.hello()
+  pi.on('session_switch', (_e, c) => main(c)?.hello())
+  pi.on('session_shutdown', (_e, c) => {
+    if (isMain(c)) turnOff()
   })
-  pi.on('session_shutdown', () => turnOff())
 
   pi.on('input', (e, c) => {
-    track(c)
-    if (e?.source === 'interactive' && typeof e.text === 'string') live()?.onUserInput(e.text)
+    if (e?.source === 'interactive' && typeof e.text === 'string') main(c)?.onUserInput(e.text)
     return undefined
   })
-  pi.on('agent_start', (_e, c) => {
-    track(c)
-    if (eligible(c)) live()?.onRunStart()
-  })
-  pi.on('turn_end', (e, c) => {
-    if (eligible(c)) live()?.onTurnEnd(e?.message)
-  })
-  pi.on('agent_end', (e, c) => {
-    if (eligible(c)) live()?.onAgentEnd(e?.messages)
-  })
-  // [verify live] tool_execution_start fields: toolCallId, toolName, args
-  pi.on('tool_execution_start', (e, c) => {
-    if (eligible(c)) live()?.onToolStart(String(e?.toolCallId ?? ''), String(e?.toolName ?? ''), e?.args ?? e?.input)
-  })
-  // [verify live] tool_execution_end fields: toolCallId, toolName, isError
-  pi.on('tool_execution_end', (e, c) => {
-    if (eligible(c)) live()?.onToolEnd(String(e?.toolCallId ?? ''), String(e?.toolName ?? ''), e?.isError === true)
-  })
-  // [verify live] tool_result fields: toolName, details
+  pi.on('agent_start', (_e, c) => main(c)?.onRunStart())
+  pi.on('turn_end', (e, c) => main(c)?.onTurnEnd(e?.message))
+  pi.on('agent_end', (e, c) => main(c)?.onAgentEnd(e?.messages))
+  pi.on('tool_execution_start', (e, c) => main(c)?.onToolStart(String(e?.toolCallId ?? ''), String(e?.toolName ?? ''), e?.args))
+  pi.on('tool_execution_end', (e, c) => main(c)?.onToolEnd(String(e?.toolCallId ?? ''), String(e?.toolName ?? ''), e?.isError === true))
   pi.on('tool_result', (e, c) => {
-    if (eligible(c) && e?.toolName === 'todo') live()?.onTodos(e?.details)
+    if (e?.toolName === 'todo') main(c)?.onTodos(e?.details)
     return undefined
   })
   pi.on('tool_call', async (e, c) => {
-    const controller = live()
-    if (!controller || !eligible(c) || e?.toolName !== 'ask') return undefined
+    const ctl = main(c)
+    if (!ctl || e?.toolName !== 'ask') return undefined
     const html = e?.input?.html
     if (typeof html !== 'string') return undefined
-    return controller.interceptAsk(html, signal =>
-      c.ui.select('⏳ Waiting for your answer on the phone', ['Answer here instead'], { signal }),
-    )
+    return ctl.interceptAsk(html, signal => c.ui.select('⏳ Waiting for your answer on the phone', ['Answer here instead'], { signal }))
   })
-  pi.on('tool_approval_requested', (e, c) => {
-    if (eligible(c)) live()?.onApprovalRequested({ toolCallId: String(e.toolCallId), toolName: String(e.toolName) })
-  })
-  pi.on('tool_approval_resolved', (e, c) => {
-    if (eligible(c)) live()?.onApprovalResolved({ toolCallId: String(e.toolCallId), approved: e.approved === true })
-  })
-  pi.on('auto_compaction_start', () => live()?.onCompaction('start'))
-  pi.on('auto_compaction_end', () => live()?.onCompaction('end'))
-  pi.on('session_compact', () => live()?.onCompaction('end'))
-  pi.on('plan_review_requested', (e, c) => {
-    if (eligible(c)) live()?.onPlanReviewRequested(e)
-  })
-  pi.on('plan_review_resolved', e => live()?.onPlanReviewResolved(e))
-  pi.on('mode_changed', () => live()?.emitState())
+  pi.on('tool_approval_requested', (e, c) => main(c)?.onApprovalRequested({ toolCallId: String(e.toolCallId), toolName: String(e.toolName) }))
+  pi.on('tool_approval_resolved', (e, c) => main(c)?.onApprovalResolved({ toolCallId: String(e.toolCallId), approved: e.approved === true }))
+  pi.on('auto_compaction_start', (_e, c) => main(c)?.onCompaction('start'))
+  pi.on('auto_compaction_end', (_e, c) => main(c)?.onCompaction('end'))
+  pi.on('session_compact', (_e, c) => main(c)?.onCompaction('end'))
+  pi.on('plan_review_requested', (e, c) => main(c)?.onPlanReviewRequested(e))
+  pi.on('plan_review_resolved', (e, c) => main(c)?.onPlanReviewResolved(e))
+  pi.on('mode_changed', (_e, c) => main(c)?.emitState())
 }
 ```
 
@@ -4603,11 +4589,350 @@ git commit -m "feat: Telegram Mini App for sessions, transcript, controls, and a
 
 ---
 
-### Task 12: Live end-to-end acceptance and README
+### Task 12: Subagent roster and loop mode
+
+**Files:**
+- Modify: `src/protocol/messages.ts`, `src/extension/controller.ts`, `src/extension/omp-types.ts`, `src/extension/index.ts`, `src/daemon/registry.ts`, `src/daemon/telegram/format.ts`, `src/daemon/telegram/front.ts`, `src/daemon/http/api.ts`, `src/daemon/main.ts`, `src/miniapp/app.js`
+- Test: `test/extension/subagents.test.ts`, `test/daemon/subagents.test.ts`; append to `test/daemon/telegram/front.test.ts` and `test/daemon/http/api.test.ts`
+
+**Interfaces:**
+- Consumes: everything above.
+- Produces:
+  - `interface SubagentInfo { id: string; name: string; parentId: string | null; model: string; status: 'running' | 'done' | 'failed'; activity: string; startedAt: number; endedAt: number | null }`
+  - new `SessionEvent` kinds: `{ kind: 'subagent'; agent: SubagentInfo }`, `{ kind: 'subagent_message'; id: string; text: string }`
+  - `RemoteController.onSubagentStart(agent: { id: string; name: string; parentId?: string }, model: string)`, `onSubagentTool(id, toolName, input)`, `onSubagentTurnEnd(id, message)`, `onSubagentEnd(id, messages)`
+  - `type SubagentView = SubagentInfo & { timeline: string[] }`; `SessionRecord.subagents: Map<string, SubagentView>` (timeline capped at 50, cleared on reconnect)
+  - `SessionDetail.subagents: SubagentView[]` (timeline redacted)
+  - Telegram `/loop [prompt]` → `mode {mode:'loop', action:'enter', prompt?}`; `/loop off` → `mode {mode:'loop', action:'exit'}` (request shapes from the OMP docs: `{ mode: "loop", action: "enter", prompt?, limit?, condition? }`, `{ mode: "loop", action: "exit" }`)
+
+Spike facts this task relies on: subagent sessions run the same extension factory and fire `session_start`, `agent_start`, `agent_end` (and the tool/turn events) with `ctx.agent = { kind: "sub", id, name, parentId }` and their own `ctx.model`. Advisor activity arrives with `ctx.agent.id === "advisor"` and is excluded.
+
+- [ ] **Step 1: Write failing tests**
+
+`test/extension/subagents.test.ts`:
+```ts
+import { expect, test } from 'bun:test'
+import { RemoteController, type Host } from '../../src/extension/controller'
+import type { ExtToDaemon } from '../../src/protocol/messages'
+
+const host = {
+  sessionInfo: () => ({ sessionId: 's', title: 't', cwd: '/', model: 'm', thinking: 'h' }),
+  modes: () => 'none',
+  contextPercent: () => null,
+} as unknown as Host
+
+const base = { id: 'Grass', name: 'task', parentId: 'Main', model: 'openai/gpt', startedAt: 100 }
+
+test('tracks a subagent from start through tools, messages and end', () => {
+  const sent: ExtToDaemon[] = []
+  let now = 100
+  const c = new RemoteController(host, m => { sent.push(m) }, () => now)
+  c.onSubagentStart({ id: 'Grass', name: 'task', parentId: 'Main' }, 'openai/gpt')
+  c.onSubagentTool('Grass', 'bash', { command: 'echo hi' })
+  c.onSubagentTurnEnd('Grass', { role: 'assistant', content: [{ type: 'text', text: 'hi' }] })
+  now = 300
+  c.onSubagentEnd('Grass', [{ role: 'assistant', content: [{ type: 'text', text: 'hi' }] }])
+  expect(sent.flatMap(m => (m.type === 'event' ? [m.event] : []))).toEqual([
+    { kind: 'subagent', agent: { ...base, status: 'running', activity: '', endedAt: null } },
+    { kind: 'subagent', agent: { ...base, status: 'running', activity: 'bash echo hi', endedAt: null } },
+    { kind: 'subagent_message', id: 'Grass', text: 'hi' },
+    { kind: 'subagent', agent: { ...base, status: 'done', activity: '', endedAt: 300 } },
+  ])
+})
+
+test('an errored subagent ends as failed; unknown ids are ignored', () => {
+  const sent: ExtToDaemon[] = []
+  const c = new RemoteController(host, m => { sent.push(m) })
+  c.onSubagentTool('nope', 'bash', {})
+  c.onSubagentStart({ id: 'A', name: 'task' }, 'm')
+  c.onSubagentEnd('A', [{ role: 'assistant', content: [], stopReason: 'error', errorMessage: 'x' }])
+  expect(sent).toHaveLength(2)
+  const last = sent.at(-1)
+  expect(last?.type === 'event' && last.event.kind === 'subagent' ? last.event.agent : null).toMatchObject({ id: 'A', parentId: null, status: 'failed' })
+})
+```
+
+`test/daemon/subagents.test.ts`:
+```ts
+import { expect, test } from 'bun:test'
+import { SessionRegistry } from '../../src/daemon/registry'
+import { statusText } from '../../src/daemon/telegram/format'
+import type { SubagentInfo } from '../../src/protocol/messages'
+
+const info = { sessionId: 's1', title: 't', cwd: '/c', model: 'm', thinking: 'h' }
+const agent = (id: string, status: SubagentInfo['status'], activity = ''): SubagentInfo =>
+  ({ id, name: 'task', parentId: 'Main', model: 'm', status, activity, startedAt: 0, endedAt: null })
+
+test('registry keeps a bounded transcript per subagent and clears subagents on reconnect', () => {
+  const r = new SessionRegistry(() => 0)
+  const rec = r.connect(info)
+  r.applyEvent('s1', { kind: 'subagent', agent: agent('A', 'running') })
+  for (let i = 0; i < 60; i++) r.applyEvent('s1', { kind: 'subagent_message', id: 'A', text: `m${i}` })
+  r.applyEvent('s1', { kind: 'subagent', agent: agent('A', 'running', 'bash ls') })
+  r.applyEvent('s1', { kind: 'subagent_message', id: 'zzz', text: 'ignored' })
+  const s = rec.subagents.get('A')!
+  expect(s.activity).toBe('bash ls')
+  expect(s.timeline).toHaveLength(50)
+  expect(s.timeline[0]).toBe('m10')
+  expect(rec.subagents.size).toBe(1)
+  r.connect(info)
+  expect(rec.subagents.size).toBe(0)
+})
+
+test('status text counts running subagents', () => {
+  const r = new SessionRegistry(() => 0)
+  const rec = r.connect(info)
+  r.applyEvent('s1', { kind: 'run_start', at: 0 })
+  r.applyEvent('s1', { kind: 'subagent', agent: agent('A', 'running') })
+  r.applyEvent('s1', { kind: 'subagent', agent: agent('B', 'done') })
+  expect(statusText(rec, 0)).toBe('⏳ working · 0s\n🤖 1 subagent running\n💲 $0.00')
+})
+```
+
+Append inside `describe('incoming updates', …)` in `test/daemon/telegram/front.test.ts`:
+```ts
+  test('/loop starts and stops loop mode', async () => {
+    const { front, registry } = setup()
+    await front.sessionConnected(registry.connect(info))
+    await front.handleUpdate(msg('/loop keep fixing tests', 77))
+    await front.handleUpdate(msg('/loop', 77))
+    await front.handleUpdate(msg('/loop off', 77))
+    expect(commands.map(c => c[1])).toEqual([
+      { kind: 'mode', request: { mode: 'loop', action: 'enter', prompt: 'keep fixing tests' } },
+      { kind: 'mode', request: { mode: 'loop', action: 'enter' } },
+      { kind: 'mode', request: { mode: 'loop', action: 'exit' } },
+    ])
+  })
+```
+
+In `test/daemon/http/api.test.ts`, add to `setup()` right after the `registry.addRequest(...)` line:
+```ts
+  registry.applyEvent('s1', { kind: 'subagent', agent: { id: 'A', name: 'task', parentId: 'Main', model: 'm', status: 'running', activity: 'bash ls', startedAt: 0, endedAt: null } })
+  registry.applyEvent('s1', { kind: 'subagent_message', id: 'A', text: 'token=abcdef123' })
+```
+and append inside `describe('Mini App API', …)`:
+```ts
+  test('session detail lists subagents with redacted transcripts', async () => {
+    const { req } = setup()
+    const body = await (await req('/api/sessions/s1')).json()
+    expect(body.subagents).toEqual([
+      { id: 'A', name: 'task', parentId: 'Main', model: 'm', status: 'running', activity: 'bash ls', startedAt: 0, endedAt: null, timeline: ['token=[redacted]'] },
+    ])
+  })
+```
+
+- [ ] **Step 2: Run to verify failure**
+
+Run: `bun test test/extension/subagents.test.ts test/daemon/subagents.test.ts test/daemon/telegram/front.test.ts test/daemon/http/api.test.ts`
+Expected: FAIL — `onSubagentStart` is not a function, `rec.subagents` undefined, `/loop` prints help, `body.subagents` undefined.
+
+- [ ] **Step 3: Protocol** — in `src/protocol/messages.ts` add after `TodoPhase`:
+
+```ts
+export interface SubagentInfo {
+  id: string
+  name: string
+  parentId: string | null
+  model: string
+  status: 'running' | 'done' | 'failed'
+  activity: string
+  startedAt: number
+  endedAt: number | null
+}
+```
+
+and add two members to the `SessionEvent` union:
+```ts
+  | { kind: 'subagent'; agent: SubagentInfo }
+  | { kind: 'subagent_message'; id: string; text: string }
+```
+
+- [ ] **Step 4: Controller** — in `src/extension/controller.ts` import `SubagentInfo` from `../protocol/messages`, add the field `private readonly subagents = new Map<string, SubagentInfo>()` next to `plans`, and add these methods before `private event(...)`:
+
+```ts
+  onSubagentStart(agent: { id: string; name: string; parentId?: string }, model: string): void {
+    const info: SubagentInfo = {
+      id: agent.id,
+      name: agent.name,
+      parentId: agent.parentId ?? null,
+      model,
+      status: 'running',
+      activity: '',
+      startedAt: this.now(),
+      endedAt: null,
+    }
+    this.subagents.set(agent.id, info)
+    this.event({ kind: 'subagent', agent: { ...info } })
+  }
+
+  onSubagentTool(id: string, toolName: string, input: unknown): void {
+    const s = this.subagents.get(id)
+    if (!s) return
+    s.activity = `${toolName} ${summarizeToolArgs(input)}`.trim()
+    this.event({ kind: 'subagent', agent: { ...s } })
+  }
+
+  onSubagentTurnEnd(id: string, message: AgentMessageLike | undefined): void {
+    if (!this.subagents.has(id) || message?.role !== 'assistant') return
+    const text = assistantText(message).trim()
+    if (text) this.event({ kind: 'subagent_message', id, text })
+  }
+
+  onSubagentEnd(id: string, messages: AgentMessageLike[] | undefined): void {
+    const s = this.subagents.get(id)
+    if (!s) return
+    const last = [...(messages ?? [])].reverse().find(m => m.role === 'assistant')
+    s.status = last?.stopReason === 'error' ? 'failed' : 'done'
+    s.activity = ''
+    s.endedAt = this.now()
+    this.event({ kind: 'subagent', agent: { ...s } })
+    this.subagents.delete(id)
+  }
+```
+
+- [ ] **Step 5: OMP types and wiring**
+
+In `src/extension/omp-types.ts` replace the `agent?` line of `CtxLike` and add `model?`:
+```ts
+  agent?: { kind: string; id?: string; name?: string; parentId?: string }
+  model?: ModelLike
+```
+
+In `src/extension/index.ts`, inside `remoteOmp`, add after the `main` helper:
+```ts
+  /** Subagent sessions of this process (advisor excluded) while remote is on. */
+  const sub = (c: CtxLike | undefined) => {
+    const a = c?.agent
+    return a?.kind === 'sub' && a.id && a.id !== 'advisor' ? { ctl: live(), id: a.id, name: a.name ?? 'task', parentId: a.parentId } : null
+  }
+```
+and replace the four handlers `agent_start`, `turn_end`, `agent_end`, `tool_execution_start` with:
+```ts
+  pi.on('agent_start', (_e, c) => {
+    main(c)?.onRunStart()
+    const s = sub(c)
+    s?.ctl?.onSubagentStart({ id: s.id, name: s.name, parentId: s.parentId }, modelId(c?.model))
+  })
+  pi.on('turn_end', (e, c) => {
+    main(c)?.onTurnEnd(e?.message)
+    const s = sub(c)
+    s?.ctl?.onSubagentTurnEnd(s.id, e?.message)
+  })
+  pi.on('agent_end', (e, c) => {
+    main(c)?.onAgentEnd(e?.messages)
+    const s = sub(c)
+    s?.ctl?.onSubagentEnd(s.id, e?.messages)
+  })
+  pi.on('tool_execution_start', (e, c) => {
+    main(c)?.onToolStart(String(e?.toolCallId ?? ''), String(e?.toolName ?? ''), e?.args)
+    const s = sub(c)
+    s?.ctl?.onSubagentTool(s.id, String(e?.toolName ?? ''), e?.args)
+  })
+```
+
+- [ ] **Step 6: Registry** — in `src/daemon/registry.ts`:
+
+Import `SubagentInfo`; add the exported type and the record field:
+```ts
+export type SubagentView = SubagentInfo & { timeline: string[] }
+```
+```ts
+  subagents: Map<string, SubagentView>
+```
+Initialize `subagents: new Map()` in the new-record literal; add `existing.subagents.clear()` in the reconnect branch of `connect`; add these cases to `applyEvent`'s switch:
+```ts
+      case 'subagent': {
+        const prev = rec.subagents.get(ev.agent.id)
+        rec.subagents.set(ev.agent.id, { ...ev.agent, timeline: prev?.timeline ?? [] })
+        break
+      }
+      case 'subagent_message': {
+        const s = rec.subagents.get(ev.id)
+        if (!s) break
+        s.timeline.push(ev.text)
+        if (s.timeline.length > 50) s.timeline.splice(0, s.timeline.length - 50)
+        break
+      }
+```
+
+- [ ] **Step 7: Status text** — in `src/daemon/telegram/format.ts` `statusText`, insert before the `💲` line:
+```ts
+  const running = [...rec.subagents.values()].filter(s => s.status === 'running').length
+  if (running) lines.push(`🤖 ${running} subagent${running === 1 ? '' : 's'} running`)
+```
+
+- [ ] **Step 8: Telegram** — in `src/daemon/telegram/front.ts`:
+
+Add `case 'subagent':` to the group of cases that schedule a status edit (next to `case 'usage':`).
+Add to `handleSlash` before `case '/status':`
+```ts
+      case '/loop': {
+        const request = arg === 'off' ? { mode: 'loop', action: 'exit' } : arg ? { mode: 'loop', action: 'enter', prompt: arg } : { mode: 'loop', action: 'enter' }
+        return this.run(sessionId, thread, { kind: 'mode', request }, arg === 'off' ? '🔁 loop off' : '🔁 loop on')
+      }
+```
+and change the third `HELP` line to `'/plan [on|off] · /goal <objective>|pause|resume|drop · /loop [prompt]|off',`.
+
+In `src/daemon/main.ts` add to the `setMyCommands` list after `goal`:
+```ts
+      { command: 'loop', description: 'Loop mode [prompt] | off' },
+```
+
+- [ ] **Step 9: API** — in `src/daemon/http/api.ts` `detail()`, add to the returned object:
+```ts
+    subagents: [...r.subagents.values()].map(s => ({ ...s, timeline: s.timeline.map(redact) })),
+```
+
+- [ ] **Step 10: Run tests**
+
+Run: `bun test && bunx tsc --noEmit`
+Expected: all pass, no type errors.
+
+- [ ] **Step 11: Mini App** — in `src/miniapp/app.js`:
+
+Add `openSub: null` to `state`. In `viewSession`, replace the `state.tab === 'activity'` branch body with:
+```js
+    const tasks = d.todos.flatMap(p => p.tasks.map(t => ({ ...t, phase: p.name })))
+    const SUB = { running: '🟢', done: '✔', failed: '✗' }
+    body = h('div', {},
+      h('div', { class: 'card' }, h('b', {}, 'Current tool'), h('div', { class: 'muted' }, d.currentTool || '—')),
+      h('div', { class: 'card' }, h('b', {}, `Todos ${tasks.filter(t => t.status === 'completed').length}/${tasks.length}`),
+        ...tasks.map(t => h('div', {}, `${t.status === 'completed' ? '☑' : t.status === 'in_progress' ? '▶' : '☐'} ${t.content}`))),
+      h('div', { class: 'card' }, h('b', {}, `Subagents (${d.subagents.length})`),
+        d.subagents.length === 0 ? h('div', { class: 'muted' }, '—') : null,
+        ...d.subagents.map(s => h('div', { class: 'session', onclick: () => { state.openSub = state.openSub === s.id ? null : s.id; render() } },
+          h('div', { class: 'row' }, h('span', {}, `${SUB[s.status] || ''} ${s.id}`), h('span', { class: 'muted' }, s.model)),
+          s.activity ? h('div', { class: 'muted' }, `🔧 ${s.activity}`) : null,
+          state.openSub === s.id ? h('div', {}, ...(s.timeline.length ? s.timeline.map(t => h('div', { class: 'item assistant' }, t)) : [h('div', { class: 'muted' }, 'no replies yet')])) : null))))
+```
+In `viewSheet`, add two buttons to the Modes chips after `Drop goal`:
+```js
+      h('button', { onclick: () => { const p = prompt('Loop prompt (optional)'); if (p !== null) command({ kind: 'mode', request: p ? { mode: 'loop', action: 'enter', prompt: p } : { mode: 'loop', action: 'enter' } }, '🔁 loop on') } }, 'Loop…'),
+      h('button', { onclick: () => command({ kind: 'mode', request: { mode: 'loop', action: 'exit' } }, '🔁 loop off') }, 'Stop loop')),
+```
+(the closing `)` moves from the `Drop goal` button to the new last button).
+
+Rerun the Task 11 Step 4 local render check after adding to the seeded registry:
+```ts
+r.applyEvent('s1', { kind: 'subagent', agent: { id: 'CausalGrasshopper', name: 'task', parentId: 'Main', model: 'openai/gpt', status: 'running', activity: 'bash echo hi', startedAt: Date.now(), endedAt: null } })
+r.applyEvent('s1', { kind: 'subagent_message', id: 'CausalGrasshopper', text: 'hi' })
+```
+Expected: Activity tab lists `🟢 CausalGrasshopper · openai/gpt` with `🔧 bash echo hi`; tapping shows `hi`. The ⚙︎ sheet shows Loop… and Stop loop.
+
+- [ ] **Step 12: Commit**
+
+```bash
+git add src test
+git commit -m "feat: subagent roster and loop mode across extension, daemon, Telegram, and Mini App"
+```
+
+---
+
+### Task 13: Live end-to-end acceptance and README
 
 **Files:**
 - Create: `README.md`
-- Modify (only if Step 3 finds a mismatch): `src/extension/index.ts`
+- Modify (only if a step below finds a mismatch): `src/extension/index.ts`, `src/extension/controller.ts`
 
 - [ ] **Step 1: One-time setup**
 
@@ -4631,15 +4956,19 @@ git commit -m "feat: Telegram Mini App for sessions, transcript, controls, and a
 In an OMP TUI in any project: `/remote on`.
 Expected: footer status `📱 remote`; a new topic `<project> · <title>` appears in the bot DM with `🟢 remote on · <cwd> · <model>`.
 
-- [ ] **Step 3: Verify unconfirmed event fields** (`[verify live]` in Task 4)
+- [ ] **Step 3: Tool and todo progress**
 
 From the phone topic send: `run "ls" with bash, then make a todo list with two items and complete one`.
 Expected: the silent status message edits to show `🔧 bash ls` and `☑ 1/2 · …`.
-If the tool line is missing, `tool_execution_start` fields differ; if the todo line is missing, `tool_result` fields differ. Diagnose with a temporary `console.error(JSON.stringify(Object.keys(e)))` in the relevant handler, fix the field names in `src/extension/index.ts`, rerun, then remove the log line.
+
+- [ ] **Step 3b: Subagents and loop**
+
+Send: `use the task tool to spawn one subagent that runs "echo hi" and reports back`. Expected: status message shows `🤖 1 subagent running` while it runs; Mini App Activity tab lists it with its model and, after it finishes, `✔` and its reply.
+Send `/loop say hello` then `/loop off`. Expected: `🔁 loop on`/`🔁 loop off`; the TUI footer shows loop mode on, then off.
 
 - [ ] **Step 4: Turn-done notification and cost**
 
-Expected after the turn: status message reads `✔ done · <duration> · $<cost>` with non-zero cost; a notifying `✅ <title> · turn done …` message with the reply and [Compact] [Model] [📄 Full reply] [📱 Open]. If cost is `$0.00` on a paid model, the `usage.cost.total` path in `RemoteController.onTurnEnd` is wrong; inspect `e.message.usage` the same way as Step 3 and fix.
+Expected after the turn: status message reads `✔ done · <duration> · $<cost>` with non-zero cost; a notifying `✅ <title> · turn done …` message with the reply and [Compact] [Model] [📄 Full reply] [📱 Open]. If cost is `$0.00` on a paid model, the `usage.cost.total` path in `RemoteController.onTurnEnd` is wrong: add a temporary `console.error(JSON.stringify(e?.message?.usage))` to the `turn_end` handler, read the real shape, fix `onTurnEnd` and its test, then remove the log line.
 
 - [ ] **Step 5: Steering, model, thinking, compact, stop**
 
