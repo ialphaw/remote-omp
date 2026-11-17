@@ -1,0 +1,99 @@
+import { basename, join } from 'node:path'
+import { formatAskAnswer, parseAskForm, type AskValues } from '../../protocol/askForm'
+import { COMMAND_KINDS, type Ack, type Command } from '../../protocol/messages'
+import { statusOf, type SessionRecord, type SessionRegistry } from '../registry'
+import { redact } from '../telegram/format'
+import { validateInitData } from './initData'
+
+export interface ApiDeps {
+  registry: SessionRegistry
+  sendCommand(sessionId: string, command: Command): Promise<Ack>
+  botToken: string
+  allowedUserId: number
+  menuTarget(): string | null
+  staticDir: string
+  nowSec?: () => number
+}
+
+const STATIC: Record<string, { file: string; type: string }> = {
+  '/': { file: 'index.html', type: 'text/html; charset=utf-8' },
+  '/index.html': { file: 'index.html', type: 'text/html; charset=utf-8' },
+  '/app.js': { file: 'app.js', type: 'text/javascript; charset=utf-8' },
+  '/style.css': { file: 'style.css', type: 'text/css; charset=utf-8' },
+}
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
+
+function summary(r: SessionRecord) {
+  return {
+    sessionId: r.info.sessionId,
+    title: r.info.title,
+    project: basename(r.info.cwd),
+    cwd: r.info.cwd,
+    model: r.model,
+    thinking: r.thinking,
+    modes: r.modes,
+    status: statusOf(r),
+    costUsd: r.usage.costUsd,
+    contextPercent: r.usage.contextPercent,
+    lastActivity: r.lastActivity,
+    currentTool: r.currentTool ? redact(r.currentTool) : null,
+    runStartedAt: r.runStartedAt,
+  }
+}
+
+async function detail(r: SessionRecord) {
+  const requests = await Promise.all(
+    [...r.requests.values()].map(async q =>
+      q.payload.kind === 'ask'
+        ? { requestId: q.requestId, kind: 'ask' as const, form: await parseAskForm(q.payload.html) }
+        : { requestId: q.requestId, kind: 'plan' as const, title: q.payload.title, planContent: redact(q.payload.planContent), choices: q.payload.choices },
+    ),
+  )
+  return {
+    ...summary(r),
+    timeline: r.timeline.map(t => ({ ...t, text: redact(t.text) })),
+    todos: r.todos,
+    approvals: [...r.approvals.entries()].map(([toolCallId, toolName]) => ({ toolCallId, toolName })),
+    requests,
+  }
+}
+
+export function createHandler(deps: ApiDeps): (req: Request) => Promise<Response> {
+  return async req => {
+    const url = new URL(req.url)
+    const path = url.pathname
+    const asset = STATIC[path]
+    if (req.method === 'GET' && asset) {
+      return new Response(Bun.file(join(deps.staticDir, asset.file)), { headers: { 'content-type': asset.type, 'cache-control': 'no-store' } })
+    }
+    if (!path.startsWith('/api/')) return new Response('not found', { status: 404 })
+
+    const auth = validateInitData(req.headers.get('x-telegram-init-data') ?? '', deps.botToken, deps.allowedUserId, deps.nowSec?.())
+    if (!auth.ok) return json({ error: auth.reason }, 401)
+
+    if (req.method === 'GET' && path === '/api/sessions') {
+      return json({ target: deps.menuTarget(), sessions: deps.registry.list().map(summary) })
+    }
+    const m = path.match(/^\/api\/sessions\/([^/]+)(?:\/(command|ask)(?:\/([^/]+))?)?$/)
+    if (!m) return json({ error: 'not found' }, 404)
+    const sessionId = decodeURIComponent(m[1]!)
+    const rec = deps.registry.get(sessionId)
+    if (!rec) return json({ error: 'unknown session' }, 404)
+
+    if (req.method === 'GET' && !m[2]) return json(await detail(rec))
+    if (req.method === 'POST' && m[2] === 'command') {
+      const body = (await req.json().catch(() => null)) as { command?: { kind?: unknown } } | null
+      const kind = body?.command?.kind
+      if (typeof kind !== 'string' || !COMMAND_KINDS.has(kind)) return json({ error: 'invalid command' }, 400)
+      return json(await deps.sendCommand(sessionId, body!.command as Command))
+    }
+    if (req.method === 'POST' && m[2] === 'ask' && m[3]) {
+      const body = (await req.json().catch(() => null)) as { values?: AskValues } | null
+      if (!body?.values || typeof body.values !== 'object') return json({ error: 'invalid values' }, 400)
+      return json(await deps.sendCommand(sessionId, { kind: 'answer_ask', requestId: decodeURIComponent(m[3]), answer: formatAskAnswer(body.values) }))
+    }
+    return json({ error: 'not found' }, 404)
+  }
+}

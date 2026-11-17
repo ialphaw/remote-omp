@@ -9,6 +9,7 @@ import { TelegramFront } from './telegram/front'
 import { pollUpdates } from './telegram/poller'
 import { EditThrottle } from './throttle'
 import { TopicStore } from './topics'
+import { createHandler } from './http/api'
 
 const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`)
 
@@ -57,13 +58,26 @@ async function main() {
     log('shutting down')
     stop.abort()
     sockets.stop()
+    http.stop(true)
     process.exit(0)
   }
   process.on('SIGTERM', shutdown)
   process.on('SIGINT', shutdown)
 
   log(`remote-omp daemon up as @${me.username}; socket ${socketPath(config.home)}`)
-  void menuTarget
+  const http = Bun.serve({
+    hostname: '127.0.0.1',
+    port: config.httpPort,
+    fetch: createHandler({
+      registry,
+      sendCommand: (id, c) => hub!.sendCommand(id, c),
+      botToken: config.botToken,
+      allowedUserId: config.allowedUserId,
+      menuTarget: () => menuTarget,
+      staticDir: join(import.meta.dir, '..', 'miniapp'),
+    }),
+  })
+  log(`mini app on http://127.0.0.1:${http.port}`)
   await pollUpdates(api, u => front.handleUpdate(u), stop.signal, log)
 }
 

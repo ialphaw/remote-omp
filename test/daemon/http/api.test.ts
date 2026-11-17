@@ -1,0 +1,75 @@
+import { describe, expect, test } from 'bun:test'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createHandler } from '../../../src/daemon/http/api'
+import { SessionRegistry } from '../../../src/daemon/registry'
+import type { Ack, Command } from '../../../src/protocol/messages'
+import { sign } from './sign'
+
+const TOKEN = '123:abc'
+const goodInit = sign({ auth_date: '1000', user: JSON.stringify({ id: 42 }) })
+
+function setup() {
+  const staticDir = mkdtempSync(join(tmpdir(), 'romp-static-'))
+  writeFileSync(join(staticDir, 'index.html'), '<html>app</html>')
+  writeFileSync(join(staticDir, 'app.js'), 'console.log(1)')
+  writeFileSync(join(staticDir, 'style.css'), 'body{}')
+  const registry = new SessionRegistry(() => 5)
+  registry.connect({ sessionId: 's1', title: 'jange', cwd: '/p/jange', model: 'a/opus', thinking: 'high' })
+  registry.applyEvent('s1', { kind: 'assistant_message', text: 'key sk-ant-api03-abcdefghijklmnopqrstu' })
+  registry.addRequest('s1', 'q1', { kind: 'ask', html: '<form><label>Name <input name="n"></label></form>' })
+  const commands: [string, Command][] = []
+  const handler = createHandler({
+    registry, botToken: TOKEN, allowedUserId: 42, staticDir, menuTarget: () => 's1', nowSec: () => 1100,
+    sendCommand: async (id, c): Promise<Ack> => { commands.push([id, c]); return { ok: true } },
+  })
+  const req = (path: string, init: RequestInit & { auth?: string } = {}) =>
+    handler(new Request(`http://localhost${path}`, { ...init, headers: { 'content-type': 'application/json', 'x-telegram-init-data': init.auth ?? goodInit } }))
+  return { req, commands }
+}
+
+describe('Mini App API', () => {
+  test('serves static files without auth and 404s others', async () => {
+    const { req } = setup()
+    expect(await (await req('/', { auth: '' })).text()).toBe('<html>app</html>')
+    expect((await req('/app.js', { auth: '' })).headers.get('content-type')).toContain('javascript')
+    expect((await req('/../secret', { auth: '' })).status).toBe(404)
+  })
+
+  test('rejects API calls without valid initData', async () => {
+    const { req } = setup()
+    const res = await req('/api/sessions', { auth: 'hash=x' })
+    expect(res.status).toBe(401)
+  })
+
+  test('lists sessions with target and status', async () => {
+    const { req } = setup()
+    const body = await (await req('/api/sessions')).json()
+    expect(body.target).toBe('s1')
+    expect(body.sessions).toMatchObject([{ sessionId: 's1', project: 'jange', status: 'waiting', model: 'a/opus' }])
+  })
+
+  test('session detail redacts timeline and parses ask forms', async () => {
+    const { req } = setup()
+    const body = await (await req('/api/sessions/s1')).json()
+    expect(body.timeline[0].text).toBe('key [redacted]')
+    expect(body.requests[0]).toMatchObject({ requestId: 'q1', kind: 'ask', form: { fields: [{ name: 'n', label: 'Name' }] } })
+    expect((await req('/api/sessions/nope')).status).toBe(404)
+  })
+
+  test('forwards whitelisted commands and rejects unknown kinds', async () => {
+    const { req, commands } = setup()
+    const ok = await req('/api/sessions/s1/command', { method: 'POST', body: JSON.stringify({ command: { kind: 'abort' } }) })
+    expect(await ok.json()).toEqual({ ok: true })
+    const bad = await req('/api/sessions/s1/command', { method: 'POST', body: JSON.stringify({ command: { kind: 'rm_rf' } }) })
+    expect(bad.status).toBe(400)
+    expect(commands).toEqual([['s1', { kind: 'abort' }]])
+  })
+
+  test('ask answers are formatted server-side', async () => {
+    const { req, commands } = setup()
+    await req('/api/sessions/s1/ask/q1', { method: 'POST', body: JSON.stringify({ values: { n: 'Ada' } }) })
+    expect(commands).toEqual([['s1', { kind: 'answer_ask', requestId: 'q1', answer: 'User answers: {"n":"Ada"}' }]])
+  })
+})
