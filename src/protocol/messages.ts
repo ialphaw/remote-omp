@@ -23,6 +23,17 @@ export interface TodoPhase {
   tasks: TodoTask[]
 }
 
+export interface SubagentInfo {
+  id: string
+  name: string
+  parentId: string | null
+  model: string
+  status: 'running' | 'done' | 'failed'
+  activity: string
+  startedAt: number
+  endedAt: number | null
+}
+
 export type SessionEvent =
   | { kind: 'run_start'; at: number }
   | { kind: 'user_message'; text: string }
@@ -36,6 +47,8 @@ export type SessionEvent =
   | { kind: 'approval_waiting'; toolCallId: string; toolName: string }
   | { kind: 'approval_resolved'; toolCallId: string; approved: boolean }
   | { kind: 'compaction'; phase: 'start' | 'end' }
+  | { kind: 'subagent'; agent: SubagentInfo }
+  | { kind: 'subagent_message'; id: string; text: string }
   | { kind: 'turn_done'; summary: string; fullText: string; costUsd: number; durationMs: number }
 
 export interface PlanChoice {

@@ -65,6 +65,8 @@ export function statusText(rec: SessionRecord, now: number): string {
   const todos = todoProgress(rec.todos)
   if (todos) lines.push(`☑ ${truncate(redact(todos), 200)}`)
   const ctx = rec.usage.contextPercent === null ? '' : ` · ctx ${Math.round(rec.usage.contextPercent)}%`
+  const running = [...rec.subagents.values()].filter(s => s.status === 'running').length
+  if (running) lines.push(`🤖 ${running} subagent${running === 1 ? '' : 's'} running`)
   lines.push(`💲 ${formatCost(rec.usage.costUsd)}${ctx}`)
   return lines.join('\n')
 }

@@ -19,6 +19,8 @@ function setup() {
   registry.connect({ sessionId: 's1', title: 'jange', cwd: '/p/jange', model: 'a/opus', thinking: 'high' })
   registry.applyEvent('s1', { kind: 'assistant_message', text: 'key sk-ant-api03-abcdefghijklmnopqrstu' })
   registry.addRequest('s1', 'q1', { kind: 'ask', html: '<form><label>Name <input name="n"></label></form>' })
+  registry.applyEvent('s1', { kind: 'subagent', agent: { id: 'A', name: 'task', parentId: 'Main', model: 'm', status: 'running', activity: 'bash ls', startedAt: 0, endedAt: null } })
+  registry.applyEvent('s1', { kind: 'subagent_message', id: 'A', text: 'token=abcdef123' })
   const commands: [string, Command][] = []
   const handler = createHandler({
     registry, botToken: TOKEN, allowedUserId: 42, staticDir, menuTarget: () => 's1', nowSec: () => 1100,
@@ -72,4 +74,12 @@ describe('Mini App API', () => {
     await req('/api/sessions/s1/ask/q1', { method: 'POST', body: JSON.stringify({ values: { n: 'Ada' } }) })
     expect(commands).toEqual([['s1', { kind: 'answer_ask', requestId: 'q1', answer: 'User answers: {"n":"Ada"}' }]])
   })
+  test('session detail lists subagents with redacted transcripts', async () => {
+    const { req } = setup()
+    const body = await (await req('/api/sessions/s1')).json()
+    expect(body.subagents).toEqual([
+      { id: 'A', name: 'task', parentId: 'Main', model: 'm', status: 'running', activity: 'bash ls', startedAt: 0, endedAt: null, timeline: ['token=[redacted]'] },
+    ])
+  })
+
 })

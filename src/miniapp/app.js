@@ -5,7 +5,7 @@ const initData = (tg && tg.initData) || ''
 const THINKING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh']
 const DOT = { working: '🟢', idle: '⚪', waiting: '❓', offline: '⚫' }
 
-const state = { view: 'list', sessionId: null, tab: 'chat', sessions: [], detail: null, sheet: false, models: null, error: null, targetApplied: false }
+const state = { view: 'list', sessionId: null, tab: 'chat', sessions: [], detail: null, sheet: false, models: null, error: null, targetApplied: false, openSub: null }
 
 function h(tag, attrs, ...children) {
   const el = document.createElement(tag)
@@ -125,10 +125,17 @@ function viewSession() {
       d.status === 'working' ? h('div', { class: 'item notice' }, `⏳ working${d.currentTool ? ` · 🔧 ${d.currentTool}` : ''}`) : null)
   } else if (state.tab === 'activity') {
     const tasks = d.todos.flatMap(p => p.tasks.map(t => ({ ...t, phase: p.name })))
+    const SUB = { running: '🟢', done: '✔', failed: '✗' }
     body = h('div', {},
       h('div', { class: 'card' }, h('b', {}, 'Current tool'), h('div', { class: 'muted' }, d.currentTool || '—')),
       h('div', { class: 'card' }, h('b', {}, `Todos ${tasks.filter(t => t.status === 'completed').length}/${tasks.length}`),
-        ...tasks.map(t => h('div', {}, `${t.status === 'completed' ? '☑' : t.status === 'in_progress' ? '▶' : '☐'} ${t.content}`))))
+        ...tasks.map(t => h('div', {}, `${t.status === 'completed' ? '☑' : t.status === 'in_progress' ? '▶' : '☐'} ${t.content}`))),
+      h('div', { class: 'card' }, h('b', {}, `Subagents (${d.subagents.length})`),
+        d.subagents.length === 0 ? h('div', { class: 'muted' }, '—') : null,
+        ...d.subagents.map(s => h('div', { class: 'session', onclick: () => { state.openSub = state.openSub === s.id ? null : s.id; render() } },
+          h('div', { class: 'row' }, h('span', {}, `${SUB[s.status] || ''} ${s.id}`), h('span', { class: 'muted' }, s.model)),
+          s.activity ? h('div', { class: 'muted' }, `🔧 ${s.activity}`) : null,
+          state.openSub === s.id ? h('div', {}, ...(s.timeline.length ? s.timeline.map(t => h('div', { class: 'item assistant' }, t)) : [h('div', { class: 'muted' }, 'no replies yet')])) : null))))
   } else {
     body = h('div', { class: 'card' },
       h('div', {}, `Model: ${d.model}`), h('div', {}, `Thinking: ${d.thinking}`), h('div', {}, `Modes: ${d.modes}`),
@@ -161,7 +168,9 @@ function viewSheet(d) {
       h('button', { class: planOn ? 'active' : '', onclick: () => command({ kind: 'mode', request: { mode: 'plan', action: planOn ? 'exit' : 'enter' } }) }, 'Plan'),
       h('button', { onclick: () => { const o = prompt('Goal objective'); if (o) command({ kind: 'mode', request: { mode: 'goal', action: 'enter', objective: o } }) } }, 'Goal…'),
       h('button', { onclick: () => command({ kind: 'mode', request: { mode: 'goal', action: 'pause' } }) }, 'Pause goal'),
-      h('button', { onclick: () => command({ kind: 'mode', request: { mode: 'goal', action: 'drop' } }) }, 'Drop goal')),
+      h('button', { onclick: () => command({ kind: 'mode', request: { mode: 'goal', action: 'drop' } }) }, 'Drop goal'),
+      h('button', { onclick: () => { const p = prompt('Loop prompt (optional)'); if (p !== null) command({ kind: 'mode', request: p ? { mode: 'loop', action: 'enter', prompt: p } : { mode: 'loop', action: 'enter' } }, '🔁 loop on') } }, 'Loop…'),
+      h('button', { onclick: () => command({ kind: 'mode', request: { mode: 'loop', action: 'exit' } }, '🔁 loop off') }, 'Stop loop')),
     h('h3', {}, 'Session'),
     h('div', { class: 'chips' },
       h('button', { onclick: () => { const f = prompt('Compact focus (optional)') ?? null; if (f !== null) command(f ? { kind: 'compact', focus: f } : { kind: 'compact' }, '🗜 compacting…') } }, 'Compact'),

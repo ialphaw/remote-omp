@@ -7,6 +7,7 @@ import {
   type RequestPayload,
   type SessionEvent,
   type SessionInfo,
+  type SubagentInfo,
   type TodoPhase,
 } from '../protocol/messages'
 
@@ -70,6 +71,7 @@ export class RemoteController {
   private sessionCost = 0
   private readonly asks = new Map<string, PendingAsk>()
   private readonly plans = new Map<string, PendingPlan>()
+  private readonly subagents = new Map<string, SubagentInfo>()
 
   constructor(
     private readonly host: Host,
@@ -258,6 +260,45 @@ export class RemoteController {
       this.plans.delete(requestId)
       if (e.by !== 'extension') this.send({ type: 'request_settled', requestId, by: 'mac' })
     }
+  }
+
+  onSubagentStart(agent: { id: string; name: string; parentId?: string }, model: string): void {
+    const info: SubagentInfo = {
+      id: agent.id,
+      name: agent.name,
+      parentId: agent.parentId ?? null,
+      model,
+      status: 'running',
+      activity: '',
+      startedAt: this.now(),
+      endedAt: null,
+    }
+    this.subagents.set(agent.id, info)
+    this.event({ kind: 'subagent', agent: { ...info } })
+  }
+
+  onSubagentTool(id: string, toolName: string, input: unknown): void {
+    const s = this.subagents.get(id)
+    if (!s) return
+    s.activity = `${toolName} ${summarizeToolArgs(input)}`.trim()
+    this.event({ kind: 'subagent', agent: { ...s } })
+  }
+
+  onSubagentTurnEnd(id: string, message: AgentMessageLike | undefined): void {
+    if (!this.subagents.has(id) || message?.role !== 'assistant') return
+    const text = assistantText(message).trim()
+    if (text) this.event({ kind: 'subagent_message', id, text })
+  }
+
+  onSubagentEnd(id: string, messages: AgentMessageLike[] | undefined): void {
+    const s = this.subagents.get(id)
+    if (!s) return
+    const last = [...(messages ?? [])].reverse().find(m => m.role === 'assistant')
+    s.status = last?.stopReason === 'error' ? 'failed' : 'done'
+    s.activity = ''
+    s.endedAt = this.now()
+    this.event({ kind: 'subagent', agent: { ...s } })
+    this.subagents.delete(id)
   }
 
   private event(event: SessionEvent): void {

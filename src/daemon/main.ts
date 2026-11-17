@@ -30,6 +30,7 @@ async function main() {
       { command: 'think', description: 'Thinking level [level]' },
       { command: 'plan', description: 'Plan mode [on|off]' },
       { command: 'goal', description: 'Goal <objective>|pause|resume|drop' },
+      { command: 'loop', description: 'Loop mode [prompt] | off' },
       { command: 'status', description: 'Session status' },
       { command: 'remote_off', description: 'Turn remote off for this session' },
       { command: 'sessions', description: 'List remote sessions' },

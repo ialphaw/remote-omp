@@ -46,7 +46,7 @@ const CALLBACK_CAP = 2000
 const HELP = [
   'Reply here to prompt (or steer a running turn).',
   '/stop · /compact [focus] · /model [spec] · /think [level]',
-  '/plan [on|off] · /goal <objective>|pause|resume|drop',
+  '/plan [on|off] · /goal <objective>|pause|resume|drop · /loop [prompt]|off',
   '/status · /remote_off',
 ].join('\n')
 
@@ -85,6 +85,7 @@ export class TelegramFront implements FrontLike {
       case 'tool_end':
       case 'todos':
       case 'usage':
+      case 'subagent':
         if (this.statusMsg.has(id)) this.d.throttle.schedule(id, () => this.editStatus(rec, thread, statusText(rec, this.now())))
         return
       case 'turn_done': {
@@ -237,6 +238,10 @@ export class TelegramFront implements FrontLike {
         if (!arg) return void (await this.send(thread, 'usage: /goal <objective> | pause | resume | drop', { notify: false }))
         const request = ['pause', 'resume', 'drop'].includes(arg) ? { mode: 'goal', action: arg } : { mode: 'goal', action: 'enter', objective: arg }
         return this.run(sessionId, thread, { kind: 'mode', request }, '🎯 goal updated')
+      }
+      case '/loop': {
+        const request = arg === 'off' ? { mode: 'loop', action: 'exit' } : arg ? { mode: 'loop', action: 'enter', prompt: arg } : { mode: 'loop', action: 'enter' }
+        return this.run(sessionId, thread, { kind: 'mode', request }, arg === 'off' ? '🔁 loop off' : '🔁 loop on')
       }
       case '/status':
         return void (await this.send(thread, rec ? this.statusLine(rec) : 'unknown session', { notify: false }))

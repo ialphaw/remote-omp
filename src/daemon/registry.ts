@@ -1,4 +1,4 @@
-import type { RequestPayload, SessionEvent, SessionInfo, TodoPhase, Usage } from '../protocol/messages'
+import type { RequestPayload, SessionEvent, SessionInfo, SubagentInfo, TodoPhase, Usage } from '../protocol/messages'
 
 export type SessionStatus = 'working' | 'idle' | 'waiting' | 'offline'
 
@@ -15,6 +15,8 @@ export interface PendingRequest {
   createdAt: number
 }
 
+export type SubagentView = SubagentInfo & { timeline: string[] }
+
 export interface SessionRecord {
   info: SessionInfo
   connected: boolean
@@ -29,6 +31,7 @@ export interface SessionRecord {
   runStartedAt: number | null
   lastActivity: number
   timeline: TimelineItem[]
+  subagents: Map<string, SubagentView>
   requests: Map<string, PendingRequest>
   /** toolCallId -> toolName for approvals waiting on the Mac. */
   approvals: Map<string, string>
@@ -60,6 +63,7 @@ export class SessionRegistry {
       existing.currentTool = null
       existing.requests.clear()
       existing.approvals.clear()
+      existing.subagents.clear()
       existing.lastActivity = this.now()
       return existing
     }
@@ -77,6 +81,7 @@ export class SessionRegistry {
       runStartedAt: null,
       lastActivity: this.now(),
       timeline: [],
+      subagents: new Map(),
       requests: new Map(),
       approvals: new Map(),
       lastTurnText: '',
@@ -160,6 +165,18 @@ export class SessionRegistry {
         rec.currentTool = null
         rec.lastTurnText = ev.fullText
         break
+      case 'subagent': {
+        const prev = rec.subagents.get(ev.agent.id)
+        rec.subagents.set(ev.agent.id, { ...ev.agent, timeline: prev?.timeline ?? [] })
+        break
+      }
+      case 'subagent_message': {
+        const s = rec.subagents.get(ev.id)
+        if (!s) break
+        s.timeline.push(ev.text)
+        if (s.timeline.length > 50) s.timeline.splice(0, s.timeline.length - 50)
+        break
+      }
     }
     return rec
   }

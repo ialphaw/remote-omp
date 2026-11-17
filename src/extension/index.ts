@@ -138,6 +138,11 @@ export default function remoteOmp(pi: PiLike) {
     track(c)
     return isMain(c) ? live() : null
   }
+  /** Subagent sessions of this process (advisor excluded) while remote is on. */
+  const sub = (c: CtxLike | undefined) => {
+    const a = c?.agent
+    return a?.kind === 'sub' && a.id && a.id !== 'advisor' ? { ctl: live(), id: a.id, name: a.name ?? 'task', parentId: a.parentId } : null
+  }
 
   pi.registerCommand('remote', {
     description: 'Control this session from Telegram: /remote on | off | status',
@@ -167,10 +172,26 @@ export default function remoteOmp(pi: PiLike) {
     if (e?.source === 'interactive' && typeof e.text === 'string') main(c)?.onUserInput(e.text)
     return undefined
   })
-  pi.on('agent_start', (_e, c) => main(c)?.onRunStart())
-  pi.on('turn_end', (e, c) => main(c)?.onTurnEnd(e?.message))
-  pi.on('agent_end', (e, c) => main(c)?.onAgentEnd(e?.messages))
-  pi.on('tool_execution_start', (e, c) => main(c)?.onToolStart(String(e?.toolCallId ?? ''), String(e?.toolName ?? ''), e?.args))
+  pi.on('agent_start', (_e, c) => {
+    main(c)?.onRunStart()
+    const s = sub(c)
+    s?.ctl?.onSubagentStart({ id: s.id, name: s.name, parentId: s.parentId }, modelId(c?.model))
+  })
+  pi.on('turn_end', (e, c) => {
+    main(c)?.onTurnEnd(e?.message)
+    const s = sub(c)
+    s?.ctl?.onSubagentTurnEnd(s.id, e?.message)
+  })
+  pi.on('agent_end', (e, c) => {
+    main(c)?.onAgentEnd(e?.messages)
+    const s = sub(c)
+    s?.ctl?.onSubagentEnd(s.id, e?.messages)
+  })
+  pi.on('tool_execution_start', (e, c) => {
+    main(c)?.onToolStart(String(e?.toolCallId ?? ''), String(e?.toolName ?? ''), e?.args)
+    const s = sub(c)
+    s?.ctl?.onSubagentTool(s.id, String(e?.toolName ?? ''), e?.args)
+  })
   pi.on('tool_execution_end', (e, c) => main(c)?.onToolEnd(String(e?.toolCallId ?? ''), String(e?.toolName ?? ''), e?.isError === true))
   pi.on('tool_result', (e, c) => {
     if (e?.toolName === 'todo') main(c)?.onTodos(e?.details)

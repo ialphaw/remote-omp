@@ -57,6 +57,7 @@ async function detail(r: SessionRecord) {
     todos: r.todos,
     approvals: [...r.approvals.entries()].map(([toolCallId, toolName]) => ({ toolCallId, toolName })),
     requests,
+    subagents: [...r.subagents.values()].map(s => ({ ...s, timeline: s.timeline.map(redact) })),
   }
 }
 

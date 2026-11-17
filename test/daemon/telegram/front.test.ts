@@ -233,4 +233,17 @@ describe('incoming updates', () => {
     await front.handleUpdate(msg('/sessions'))
     expect(lastText()).toContain('⚪ jange')
   })
+  test('/loop starts and stops loop mode', async () => {
+    const { front, registry } = setup()
+    await front.sessionConnected(registry.connect(info))
+    await front.handleUpdate(msg('/loop keep fixing tests', 77))
+    await front.handleUpdate(msg('/loop', 77))
+    await front.handleUpdate(msg('/loop off', 77))
+    expect(commands.map(c => c[1])).toEqual([
+      { kind: 'mode', request: { mode: 'loop', action: 'enter', prompt: 'keep fixing tests' } },
+      { kind: 'mode', request: { mode: 'loop', action: 'enter' } },
+      { kind: 'mode', request: { mode: 'loop', action: 'exit' } },
+    ])
+  })
+
 })

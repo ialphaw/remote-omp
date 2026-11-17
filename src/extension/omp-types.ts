@@ -6,7 +6,8 @@ export interface ModelLike {
 export interface CtxLike {
   mode: string
   cwd: string
-  agent?: { kind: string }
+  agent?: { kind: string; id?: string; name?: string; parentId?: string }
+  model?: ModelLike
   ui: {
     notify(message: string, level?: string): void
     setStatus?(key: string, text: string | undefined): void
