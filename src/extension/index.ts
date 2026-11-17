@@ -23,6 +23,11 @@ type MainCtxLike = CtxLike & { agent: { kind: 'main' } }
 export const isMain = (c: CtxLike | undefined): c is MainCtxLike =>
   !!c && c.agent?.kind === 'main' && (c.mode === 'tui' || (process.env.REMOTE_OMP_ALLOW_RPC === '1' && c.mode === 'rpc'))
 export const live = () => remote?.ctl ?? null
+export function forwardPendingPlanReview(ctl: RemoteController, c: CtxLike): void {
+  const review = c.getPendingPlanReview?.()
+  if (review && !ctl.hasPlanReview(review.reviewId)) ctl.onPlanReviewRequested(review)
+}
+
 
 function need(): { c: CtxLike; p: PiLike } {
   if (!mainCtx || !mainPi) throw new Error('session context not ready')
@@ -75,11 +80,20 @@ const host: Host = {
   },
   resolvePlan: (reviewId, choice, feedback) => need().c.resolvePlanReview(reviewId, choice, feedback ? { feedback } : undefined),
   listModels: () => need().c.models.list().map(modelId),
-  contextPercent: () => {
-    const u = need().c.getContextUsage?.()
-    if (typeof u?.percent === 'number') return u.percent
-    if (u?.tokens && u.contextWindow) return (100 * u.tokens) / u.contextWindow
-    return null
+  contextUsage: () => {
+    const usage = need().c.getContextUsage?.()
+    const tokens = typeof usage?.tokens === 'number' ? usage.tokens : undefined
+    const contextWindow = typeof usage?.contextWindow === 'number' ? usage.contextWindow : undefined
+    const contextPercent = typeof usage?.percent === 'number'
+      ? usage.percent
+      : tokens !== undefined && contextWindow !== undefined && contextWindow > 0
+        ? (100 * tokens) / contextWindow
+        : null
+    return {
+      contextPercent,
+      ...(tokens === undefined ? {} : { tokens }),
+      ...(contextWindow === undefined ? {} : { contextWindow }),
+    }
   },
   remoteOff: () => {
     setTimeout(() => {
@@ -105,12 +119,14 @@ function turnOn(c: CtxLike): string {
     onConnected: () => {
       ctl.hello()
       ctl.resendPending()
+      forwardPendingPlanReview(ctl, need().c)
     },
     onState: state => {
       c.ui.setStatus?.(STATUS_KEY, STATUS_TEXT[state])
       if (state === 'failed') {
+        ctl.cancelPendingAsks()
         c.ui.notify('remote-omp daemon not reachable; /remote is off', 'warning')
-        remote = null
+        if (remote?.ctl === ctl) remote = null
       }
     },
   })
@@ -122,6 +138,7 @@ function turnOn(c: CtxLike): string {
 function turnOff(): void {
   const r = remote
   remote = null
+  r?.ctl.cancelPendingAsks()
   r?.bridge.send({ type: 'bye' })
   r?.bridge.stop()
   mainCtx?.ui.setStatus?.(STATUS_KEY, undefined)

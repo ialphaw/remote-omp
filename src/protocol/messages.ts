@@ -11,6 +11,8 @@ export interface SessionInfo {
 export interface Usage {
   costUsd: number
   contextPercent: number | null
+  tokens?: number
+  contextWindow?: number
 }
 
 export interface TodoTask {

@@ -24,6 +24,12 @@ export interface CtxLike {
     set(request: Record<string, unknown>): Promise<{ ok: boolean; message?: string }>
   }
   resolvePlanReview(reviewId: string, choice: string, input?: { feedback?: string }): boolean
+  getPendingPlanReview?(): {
+    reviewId: string
+    title?: string
+    planContent?: string
+    choices?: { id: string; label: string }[]
+  } | undefined
 }
 
 export type AnyEvent = any

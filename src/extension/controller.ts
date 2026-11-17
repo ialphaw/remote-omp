@@ -9,6 +9,7 @@ import {
   type SessionInfo,
   type SubagentInfo,
   type TodoPhase,
+  type Usage,
 } from '../protocol/messages'
 
 export interface Host {
@@ -23,7 +24,7 @@ export interface Host {
   setMode(request: Record<string, unknown>): Promise<{ ok: boolean; message?: string }>
   resolvePlan(reviewId: string, choice: string, feedback?: string): boolean
   listModels(): string[]
-  contextPercent(): number | null
+  contextUsage(): Pick<Usage, 'contextPercent' | 'tokens' | 'contextWindow'>
   remoteOff(): void
 }
 
@@ -58,6 +59,7 @@ const PLAN_MAX = 20_000
 interface PendingAsk {
   payload: RequestPayload
   resolve: (answer: string) => void
+  cancel: () => void
 }
 
 interface PendingPlan {
@@ -171,7 +173,7 @@ export class RemoteController {
     this.sessionCost += cost
     const text = assistantText(message).trim()
     if (text) this.event({ kind: 'assistant_message', text })
-    this.event({ kind: 'usage', usage: { costUsd: this.sessionCost, contextPercent: this.host.contextPercent() } })
+    this.event({ kind: 'usage', usage: { costUsd: this.sessionCost, ...this.host.contextUsage() } })
   }
 
   onAgentEnd(messages: AgentMessageLike[] | undefined): void {
@@ -226,19 +228,41 @@ export class RemoteController {
     const requestId = randomUUID()
     const payload: RequestPayload = { kind: 'ask', html }
     const ac = new AbortController()
+    let resolveLocal!: (value: { from: 'mac' }) => void
+    const local = new Promise<{ from: 'mac' }>(resolve => { resolveLocal = resolve })
     const remote = new Promise<{ from: 'remote'; answer: string }>(resolve => {
-      this.asks.set(requestId, { payload, resolve: answer => resolve({ from: 'remote', answer }) })
+      this.asks.set(requestId, {
+        payload,
+        resolve: answer => resolve({ from: 'remote', answer }),
+        cancel: () => {
+          ac.abort()
+          resolveLocal({ from: 'mac' })
+        },
+      })
     })
     this.send({ type: 'request', requestId, payload })
-    const local = waitDialog(ac.signal).then(() => ({ from: 'mac' as const }))
+    void waitDialog(ac.signal).then(() => resolveLocal({ from: 'mac' }))
     const first = await Promise.race([remote, local])
     if (first.from === 'remote') {
+      this.asks.delete(requestId)
       ac.abort()
       return { block: true, reason: `The user answered remotely (via Telegram):\n${first.answer}` }
     }
     this.asks.delete(requestId)
     this.send({ type: 'request_settled', requestId, by: 'mac' })
     return undefined
+  }
+
+  cancelPendingAsks(): void {
+    for (const [requestId, ask] of this.asks) {
+      this.asks.delete(requestId)
+      ask.cancel()
+    }
+  }
+
+  hasPlanReview(reviewId: string): boolean {
+    for (const plan of this.plans.values()) if (plan.reviewId === reviewId) return true
+    return false
   }
 
   onPlanReviewRequested(e: { reviewId: string; title?: string; planContent?: string; choices?: { id: string; label: string }[] }): void {

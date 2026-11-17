@@ -16,7 +16,7 @@ function fakeHost(overrides: Partial<Host> = {}) {
     setMode: async r => { calls.push(['setMode', r]); return { ok: true, message: 'plan on' } },
     resolvePlan: (id, c, f) => { calls.push(['resolvePlan', id, c, f]); return true },
     listModels: () => ['a/x', 'b/y'],
-    contextPercent: () => 42,
+    contextUsage: () => ({ contextPercent: 42 }),
     remoteOff: () => { calls.push(['remoteOff']) },
     ...overrides,
   }
@@ -90,6 +90,17 @@ describe('turn events', () => {
     expect(done).toEqual({ kind: 'turn_done', summary: 'All done.', fullText: 'All done.', costUsd: 0.75, durationMs: 4000 })
     expect(events()).toContainEqual({ kind: 'usage', usage: { costUsd: 0.75, contextPercent: 42 } })
   })
+  test('usage events include context token counts when available', () => {
+    const { host } = fakeHost({
+      contextUsage: () => ({ contextPercent: 40, tokens: 1024, contextWindow: 8192 }),
+    })
+    const c = new RemoteController(host, send)
+    c.onTurnEnd({ role: 'assistant', content: 'done', usage: { cost: { total: 0.1 } } })
+    expect(events()).toContainEqual({
+      kind: 'usage',
+      usage: { costUsd: 0.1, contextPercent: 40, tokens: 1024, contextWindow: 8192 },
+    })
+  })
 
   test('summary is truncated to 800 chars', () => {
     const { host } = fakeHost()
@@ -149,6 +160,22 @@ describe('ask interception', () => {
     expect(sent).toContainEqual({ type: 'request_settled', requestId, by: 'mac' })
     await c.handleCommand('late', { kind: 'answer_ask', requestId, answer: 'x' })
     expect(acks().at(-1)).toMatchObject({ ok: false, error: 'question is no longer pending' })
+  })
+  test('cancelling pending asks closes the dialog and falls back to the Mac ask', async () => {
+    const { host } = fakeHost()
+    const c = new RemoteController(host, send)
+    let dialogCancelled = false
+    const result = c.interceptAsk('<form></form>', signal => new Promise(resolve => {
+      signal.addEventListener('abort', () => { dialogCancelled = true; resolve(undefined) })
+    }))
+    const req = sent.find(m => m.type === 'request')
+    const requestId = req?.type === 'request' ? req.requestId : ''
+
+    c.cancelPendingAsks()
+
+    expect(await result).toBeUndefined()
+    expect(dialogCancelled).toBe(true)
+    expect(sent).toContainEqual({ type: 'request_settled', requestId, by: 'mac' })
   })
 
   test('resendPending re-sends open requests after a reconnect', () => {
