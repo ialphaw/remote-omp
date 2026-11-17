@@ -1,0 +1,194 @@
+import { basename } from 'node:path'
+import { socketPath } from '../protocol/paths'
+import { Bridge, type BridgeState } from './bridge'
+import { RemoteController, type Host } from './controller'
+import type { CtxLike, PiLike } from './omp-types'
+
+const STATUS_KEY = 'remote-omp'
+const STATUS_TEXT: Record<BridgeState, string | undefined> = {
+  connected: '📱 remote',
+  retrying: '📱 remote (connecting…)',
+  failed: undefined,
+  closed: undefined,
+}
+
+const modelId = (m: { provider: string; id: string } | undefined) => (m ? `${m.provider}/${m.id}` : 'unknown')
+
+// Module-level: shared by the main session and every subagent session in this OMP process.
+let remote: { ctl: RemoteController; bridge: Bridge } | null = null
+let mainCtx: CtxLike | null = null
+let mainPi: PiLike | null = null
+
+type MainCtxLike = CtxLike & { agent: { kind: 'main' } }
+export const isMain = (c: CtxLike | undefined): c is MainCtxLike =>
+  !!c && c.agent?.kind === 'main' && (c.mode === 'tui' || (process.env.REMOTE_OMP_ALLOW_RPC === '1' && c.mode === 'rpc'))
+export const live = () => remote?.ctl ?? null
+
+function need(): { c: CtxLike; p: PiLike } {
+  if (!mainCtx || !mainPi) throw new Error('session context not ready')
+  return { c: mainCtx, p: mainPi }
+}
+
+const host: Host = {
+  sessionInfo: () => {
+    const { c, p } = need()
+    return {
+      sessionId: c.sessionManager.getSessionId(),
+      title: p.getSessionName?.() || basename(c.cwd),
+      cwd: c.cwd,
+      model: modelId(c.models.current()),
+      thinking: p.getThinkingLevel(),
+    }
+  },
+  modes: () => {
+    const s = need().c.sessionModes?.getState() ?? {}
+    const active = ['plan', 'goal', 'vibe', 'loop'].filter(k => {
+      const v = s[k] as unknown
+      const status = typeof v === 'string' ? v : (v as { status?: string } | undefined)?.status
+      return status === 'active'
+    })
+    return active.join(',') || 'none'
+  },
+  isIdle: () => need().c.isIdle(),
+  sendUserMessage: text => need().p.sendUserMessage(text),
+  abort: () => need().c.abort(),
+  setModel: async spec => {
+    const { c, p } = need()
+    const model = c.models.resolve(spec)
+    if (!model) throw new Error(`no model matches "${spec}"`)
+    const ok = await p.setModel(model)
+    if (ok === false) throw new Error(`could not switch to ${modelId(model)} (missing credentials?)`)
+    return modelId(model)
+  },
+  setThinking: level => need().p.setThinkingLevel(level),
+  compact: focus => {
+    const { c } = need()
+    Promise.resolve(focus ? c.compact(focus) : c.compact()).catch(err =>
+      live()?.onError(`compact failed: ${err instanceof Error ? err.message : String(err)}`),
+    )
+  },
+  setMode: async request => {
+    const modes = need().c.sessionModes
+    if (!modes) return { ok: false, message: 'mode control needs the interactive TUI' }
+    const r = await modes.set(request)
+    return { ok: r.ok, message: r.message }
+  },
+  resolvePlan: (reviewId, choice, feedback) => need().c.resolvePlanReview(reviewId, choice, feedback ? { feedback } : undefined),
+  listModels: () => need().c.models.list().map(modelId),
+  contextPercent: () => {
+    const u = need().c.getContextUsage?.()
+    if (typeof u?.percent === 'number') return u.percent
+    if (u?.tokens && u.contextWindow) return (100 * u.tokens) / u.contextWindow
+    return null
+  },
+  remoteOff: () => {
+    setTimeout(() => {
+      try {
+        turnOff()
+      } catch (err) {
+        console.error('[remote-omp] remote off failed', err)
+      }
+    }, 50)
+  },
+}
+
+function turnOn(c: CtxLike): string {
+  if (remote) return 'remote is already on'
+  const ctl = new RemoteController(host, m => {
+    remote?.bridge.send(m)
+  })
+  const bridge = new Bridge({
+    path: socketPath(),
+    onCommand: (id, command) => {
+      void ctl.handleCommand(id, command)
+    },
+    onConnected: () => {
+      ctl.hello()
+      ctl.resendPending()
+    },
+    onState: state => {
+      c.ui.setStatus?.(STATUS_KEY, STATUS_TEXT[state])
+      if (state === 'failed') {
+        c.ui.notify('remote-omp daemon not reachable; /remote is off', 'warning')
+        remote = null
+      }
+    },
+  })
+  remote = { ctl, bridge }
+  bridge.start()
+  return 'remote on — connecting to the daemon'
+}
+
+function turnOff(): void {
+  const r = remote
+  remote = null
+  r?.bridge.send({ type: 'bye' })
+  r?.bridge.stop()
+  mainCtx?.ui.setStatus?.(STATUS_KEY, undefined)
+}
+
+export default function remoteOmp(pi: PiLike) {
+  const track = (c: CtxLike | undefined) => {
+    if (isMain(c)) {
+      mainCtx = c
+      mainPi = pi
+    }
+  }
+  const main = (c: CtxLike | undefined) => {
+    track(c)
+    return isMain(c) ? live() : null
+  }
+
+  pi.registerCommand('remote', {
+    description: 'Control this session from Telegram: /remote on | off | status',
+    handler: async (args, c) => {
+      track(c)
+      if (!isMain(c)) {
+        c.ui.notify('/remote works only in the main interactive session', 'warning')
+        return
+      }
+      const arg = args.trim().toLowerCase()
+      if (arg === '' || arg === 'on') c.ui.notify(turnOn(c), 'info')
+      else if (arg === 'off') {
+        turnOff()
+        c.ui.notify('remote off', 'info')
+      } else if (arg === 'status') c.ui.notify(remote ? (remote.bridge.connected ? 'remote on (connected)' : 'remote on (connecting…)') : 'remote off', 'info')
+      else c.ui.notify('usage: /remote on | off | status', 'warning')
+    },
+  })
+
+  pi.on('session_start', (_e, c) => track(c))
+  pi.on('session_switch', (_e, c) => main(c)?.hello())
+  pi.on('session_shutdown', (_e, c) => {
+    if (isMain(c)) turnOff()
+  })
+
+  pi.on('input', (e, c) => {
+    if (e?.source === 'interactive' && typeof e.text === 'string') main(c)?.onUserInput(e.text)
+    return undefined
+  })
+  pi.on('agent_start', (_e, c) => main(c)?.onRunStart())
+  pi.on('turn_end', (e, c) => main(c)?.onTurnEnd(e?.message))
+  pi.on('agent_end', (e, c) => main(c)?.onAgentEnd(e?.messages))
+  pi.on('tool_execution_start', (e, c) => main(c)?.onToolStart(String(e?.toolCallId ?? ''), String(e?.toolName ?? ''), e?.args))
+  pi.on('tool_execution_end', (e, c) => main(c)?.onToolEnd(String(e?.toolCallId ?? ''), String(e?.toolName ?? ''), e?.isError === true))
+  pi.on('tool_result', (e, c) => {
+    if (e?.toolName === 'todo') main(c)?.onTodos(e?.details)
+    return undefined
+  })
+  pi.on('tool_call', async (e, c) => {
+    const ctl = main(c)
+    if (!ctl || e?.toolName !== 'ask') return undefined
+    const html = e?.input?.html
+    if (typeof html !== 'string') return undefined
+    return ctl.interceptAsk(html, signal => c.ui.select('⏳ Waiting for your answer on the phone', ['Answer here instead'], { signal }))
+  })
+  pi.on('tool_approval_requested', (e, c) => main(c)?.onApprovalRequested({ toolCallId: String(e.toolCallId), toolName: String(e.toolName) }))
+  pi.on('tool_approval_resolved', (e, c) => main(c)?.onApprovalResolved({ toolCallId: String(e.toolCallId), approved: e.approved === true }))
+  pi.on('auto_compaction_start', (_e, c) => main(c)?.onCompaction('start'))
+  pi.on('auto_compaction_end', (_e, c) => main(c)?.onCompaction('end'))
+  pi.on('session_compact', (_e, c) => main(c)?.onCompaction('end'))
+  pi.on('plan_review_requested', (e, c) => main(c)?.onPlanReviewRequested(e))
+  pi.on('plan_review_resolved', (e, c) => main(c)?.onPlanReviewResolved(e))
+  pi.on('mode_changed', (_e, c) => main(c)?.emitState())
+}

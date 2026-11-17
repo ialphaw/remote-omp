@@ -1,0 +1,38 @@
+export interface ModelLike {
+  provider: string
+  id: string
+}
+
+export interface CtxLike {
+  mode: string
+  cwd: string
+  agent?: { kind: string }
+  ui: {
+    notify(message: string, level?: string): void
+    setStatus?(key: string, text: string | undefined): void
+    select(title: string, options: string[], opts?: { signal?: AbortSignal }): Promise<string | undefined>
+  }
+  sessionManager: { getSessionId(): string }
+  models: { list(): ModelLike[]; current(): ModelLike | undefined; resolve(spec: string): ModelLike | undefined }
+  isIdle(): boolean
+  abort(): void
+  compact(focus?: string): unknown
+  getContextUsage?(): { percent?: number; tokens?: number; contextWindow?: number } | undefined
+  sessionModes?: {
+    getState(): Record<string, unknown>
+    set(request: Record<string, unknown>): Promise<{ ok: boolean; message?: string }>
+  }
+  resolvePlanReview(reviewId: string, choice: string, input?: { feedback?: string }): boolean
+}
+
+export type AnyEvent = any
+
+export interface PiLike {
+  on(event: string, handler: (event: AnyEvent, ctx: CtxLike) => unknown): void
+  registerCommand(name: string, def: { description: string; handler: (args: string, ctx: CtxLike) => Promise<void> | void }): void
+  sendUserMessage(text: string): void
+  setModel(model: ModelLike): Promise<boolean> | boolean
+  setThinkingLevel(level: string): void
+  getThinkingLevel(): string
+  getSessionName?(): string | undefined
+}
