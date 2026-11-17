@@ -1,0 +1,188 @@
+import type { RequestPayload, SessionEvent, SessionInfo, TodoPhase, Usage } from '../protocol/messages'
+
+export type SessionStatus = 'working' | 'idle' | 'waiting' | 'offline'
+
+export interface TimelineItem {
+  at: number
+  kind: 'user' | 'assistant' | 'tool' | 'notice'
+  text: string
+  isError?: boolean
+}
+
+export interface PendingRequest {
+  requestId: string
+  payload: RequestPayload
+  createdAt: number
+}
+
+export interface SessionRecord {
+  info: SessionInfo
+  connected: boolean
+  running: boolean
+  compacting: boolean
+  model: string
+  thinking: string
+  modes: string
+  usage: Usage
+  todos: TodoPhase[]
+  currentTool: string | null
+  runStartedAt: number | null
+  lastActivity: number
+  timeline: TimelineItem[]
+  requests: Map<string, PendingRequest>
+  /** toolCallId -> toolName for approvals waiting on the Mac. */
+  approvals: Map<string, string>
+  lastTurnText: string
+}
+
+export function statusOf(r: SessionRecord): SessionStatus {
+  if (!r.connected) return 'offline'
+  if (r.requests.size > 0 || r.approvals.size > 0) return 'waiting'
+  return r.running ? 'working' : 'idle'
+}
+
+export class SessionRegistry {
+  private readonly sessions = new Map<string, SessionRecord>()
+
+  constructor(
+    private readonly now: () => number = Date.now,
+    private readonly timelineMax = 500,
+  ) {}
+
+  connect(info: SessionInfo): SessionRecord {
+    const existing = this.sessions.get(info.sessionId)
+    if (existing) {
+      existing.info = info
+      existing.model = info.model
+      existing.thinking = info.thinking
+      existing.connected = true
+      existing.running = false
+      existing.currentTool = null
+      existing.requests.clear()
+      existing.approvals.clear()
+      existing.lastActivity = this.now()
+      return existing
+    }
+    const rec: SessionRecord = {
+      info,
+      connected: true,
+      running: false,
+      compacting: false,
+      model: info.model,
+      thinking: info.thinking,
+      modes: 'none',
+      usage: { costUsd: 0, contextPercent: null },
+      todos: [],
+      currentTool: null,
+      runStartedAt: null,
+      lastActivity: this.now(),
+      timeline: [],
+      requests: new Map(),
+      approvals: new Map(),
+      lastTurnText: '',
+    }
+    this.sessions.set(info.sessionId, rec)
+    return rec
+  }
+
+  disconnect(sessionId: string): SessionRecord | undefined {
+    const rec = this.sessions.get(sessionId)
+    if (!rec) return undefined
+    rec.connected = false
+    rec.running = false
+    rec.currentTool = null
+    rec.runStartedAt = null
+    rec.requests.clear()
+    rec.approvals.clear()
+    return rec
+  }
+
+  get(sessionId: string): SessionRecord | undefined {
+    return this.sessions.get(sessionId)
+  }
+
+  list(): SessionRecord[] {
+    return [...this.sessions.values()].sort((a, b) => b.lastActivity - a.lastActivity)
+  }
+
+  applyEvent(sessionId: string, ev: SessionEvent | { kind: never }): SessionRecord | undefined {
+    const rec = this.sessions.get(sessionId)
+    if (!rec) return undefined
+    const now = this.now()
+    rec.lastActivity = now
+    switch (ev.kind) {
+      case 'run_start':
+        rec.running = true
+        rec.runStartedAt = ev.at
+        rec.currentTool = null
+        break
+      case 'user_message':
+        this.push(rec, { at: now, kind: 'user', text: ev.text })
+        break
+      case 'assistant_message':
+        this.push(rec, { at: now, kind: 'assistant', text: ev.text })
+        break
+      case 'tool_start':
+        rec.currentTool = ev.summary ? `${ev.toolName} ${ev.summary}` : ev.toolName
+        this.push(rec, { at: now, kind: 'tool', text: rec.currentTool })
+        break
+      case 'tool_end':
+        rec.currentTool = null
+        if (ev.isError) this.push(rec, { at: now, kind: 'tool', text: `${ev.toolName} failed`, isError: true })
+        break
+      case 'todos':
+        rec.todos = ev.phases
+        break
+      case 'usage':
+        rec.usage = ev.usage
+        break
+      case 'state':
+        rec.model = ev.model
+        rec.thinking = ev.thinking
+        rec.modes = ev.modes
+        break
+      case 'error':
+        this.push(rec, { at: now, kind: 'notice', text: ev.message, isError: true })
+        break
+      case 'approval_waiting':
+        rec.approvals.set(ev.toolCallId, ev.toolName)
+        break
+      case 'approval_resolved':
+        rec.approvals.delete(ev.toolCallId)
+        break
+      case 'compaction':
+        rec.compacting = ev.phase === 'start'
+        this.push(rec, { at: now, kind: 'notice', text: ev.phase === 'start' ? 'compacting…' : 'compacted' })
+        break
+      case 'turn_done':
+        rec.running = false
+        rec.runStartedAt = null
+        rec.currentTool = null
+        rec.lastTurnText = ev.fullText
+        break
+    }
+    return rec
+  }
+
+  addRequest(sessionId: string, requestId: string, payload: RequestPayload): PendingRequest | undefined {
+    const rec = this.sessions.get(sessionId)
+    if (!rec) return undefined
+    const req: PendingRequest = { requestId, payload, createdAt: this.now() }
+    rec.requests.set(requestId, req)
+    rec.lastActivity = req.createdAt
+    return req
+  }
+
+  settleRequest(sessionId: string, requestId: string): PendingRequest | undefined {
+    const rec = this.sessions.get(sessionId)
+    const req = rec?.requests.get(requestId)
+    if (!rec || !req) return undefined
+    rec.requests.delete(requestId)
+    return req
+  }
+
+  private push(rec: SessionRecord, item: TimelineItem): void {
+    rec.timeline.push(item)
+    if (rec.timeline.length > this.timelineMax) rec.timeline.splice(0, rec.timeline.length - this.timelineMax)
+  }
+}
