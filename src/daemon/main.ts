@@ -11,6 +11,7 @@ import { EditThrottle } from './throttle'
 import { TopicStore } from './topics'
 import { createHandler } from './http/api'
 
+import { setMenuButton, tunnelCommand, watchTunnel } from './tunnel'
 const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`)
 
 async function main() {
@@ -56,6 +57,7 @@ async function main() {
   const stop = new AbortController()
   const shutdown = () => {
     log('shutting down')
+    tunnel.stop()
     stop.abort()
     sockets.stop()
     http.stop(true)
@@ -78,6 +80,12 @@ async function main() {
     }),
   })
   log(`mini app on http://127.0.0.1:${http.port}`)
+  const tunnel = watchTunnel({
+    metricsPort: config.metricsPort,
+    onUrl: url => setMenuButton(api, config.allowedUserId, url),
+    log,
+  })
+  log(`tunnel command: ${tunnelCommand(config.httpPort, config.metricsPort)}`)
   await pollUpdates(api, u => front.handleUpdate(u), stop.signal, log)
 }
 
