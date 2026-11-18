@@ -95,6 +95,11 @@ const host: Host = {
       ...(contextWindow === undefined ? {} : { contextWindow }),
     }
   },
+  history: () => need().c.sessionManager.getBranch?.() ?? [],
+  sessionCost: () => {
+    const cost = need().c.sessionManager.getUsageStatistics?.()?.cost
+    return typeof cost === 'number' && Number.isFinite(cost) ? cost : 0
+  },
   remoteOff: () => {
     setTimeout(() => {
       try {
@@ -108,6 +113,7 @@ const host: Host = {
 
 function turnOn(c: CtxLike): string {
   if (remote) return 'remote is already on'
+  let firstConnect = true
   const ctl = new RemoteController(host, m => {
     remote?.bridge.send(m)
   })
@@ -117,7 +123,8 @@ function turnOn(c: CtxLike): string {
       void ctl.handleCommand(id, command)
     },
     onConnected: () => {
-      ctl.hello()
+      ctl.hello(firstConnect ? 'remote_on' : 'reconnect')
+      firstConnect = false
       ctl.resendPending()
       forwardPendingPlanReview(ctl, need().c)
     },
@@ -180,7 +187,7 @@ export default function remoteOmp(pi: PiLike) {
   })
 
   pi.on('session_start', (_e, c) => track(c))
-  pi.on('session_switch', (_e, c) => main(c)?.hello())
+  pi.on('session_switch', (_e, c) => main(c)?.hello('switch'))
   pi.on('session_shutdown', (_e, c) => {
     if (isMain(c)) turnOff()
   })

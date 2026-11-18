@@ -5,7 +5,7 @@ import { statusOf, type PendingRequest, type SessionRecord, type SessionRegistry
 import type { EditThrottle } from '../throttle'
 import type { TopicStore } from '../topics'
 import { TelegramError, type BotApi } from './api'
-import { doneStatusText, escapeHtml, redact, splitMessage, statusText, truncate, turnDoneText } from './format'
+import { doneStatusText, escapeHtml, historyRecapText, redact, splitMessage, statusText, truncate, turnDoneText } from './format'
 import type { InlineKeyboard, TgCallbackQuery, TgMessage, TgUpdate } from './types'
 
 export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const
@@ -125,6 +125,17 @@ export class TelegramFront implements FrontLike {
       case 'compaction':
         if (ev.phase === 'end') await this.send(thread, '🗜 compacted', { notify: false })
         return
+      case 'history': {
+        if (ev.reason === 'reconnect') return
+        const recap = historyRecapText(rec.info.title, ev.items)
+        if (!recap) return
+        await this.send(thread, recap, {
+          html: true,
+          notify: false,
+          keyboard: [[this.button('📱 Open full history', { sessionId: id, type: 'open' })]],
+        })
+        return
+      }
       default:
         return
     }

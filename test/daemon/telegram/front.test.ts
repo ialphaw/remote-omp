@@ -56,6 +56,55 @@ const lastText = () => String(sent().at(-1)?.params.text ?? '')
 
 
 describe('topics and notifications', () => {
+  test('history on remote on posts one silent recap of the last turns; reconnect posts nothing', async () => {
+    const { front, registry } = setup()
+    const rec = registry.connect(info)
+    await front.sessionConnected(rec)
+    const items = [
+      { at: 1, kind: 'user' as const, text: 'first <prompt>' },
+      { at: 2, kind: 'tool' as const, text: 'bash ls' },
+      { at: 3, kind: 'assistant' as const, text: 'first reply' },
+      { at: 4, kind: 'user' as const, text: 'second prompt' },
+      { at: 5, kind: 'assistant' as const, text: 'second reply' },
+    ]
+    const before = sent().length
+    await front.sessionEvent(rec, { kind: 'history', reason: 'reconnect', items })
+    expect(sent().length).toBe(before)
+    await front.sessionEvent(rec, { kind: 'history', reason: 'remote_on', items })
+    const recap = sent().at(-1)!.params
+    expect(recap).toMatchObject({ parse_mode: 'HTML', disable_notification: true })
+    const text = String(recap.text)
+    expect(text).toContain('first &lt;prompt&gt;')
+    expect(text.indexOf('first reply')).toBeLessThan(text.indexOf('second prompt'))
+    expect(text).not.toContain('bash ls')
+    const buttons = (recap.reply_markup as { inline_keyboard: { text: string }[][] }).inline_keyboard.flat().map(b => b.text)
+    expect(buttons).toEqual(['📱 Open full history'])
+  })
+
+  test('history recap keeps the newest turns and stays under the Telegram limit', async () => {
+    const { front, registry } = setup()
+    const rec = registry.connect(info)
+    await front.sessionConnected(rec)
+    const items = Array.from({ length: 40 }, (_, i) => [
+      { at: i, kind: 'user' as const, text: `prompt ${i} ${'p'.repeat(400)}` },
+      { at: i, kind: 'assistant' as const, text: `reply ${i} ${'r'.repeat(900)}` },
+    ]).flat()
+    await front.sessionEvent(rec, { kind: 'history', reason: 'switch', items })
+    const text = String(sent().at(-1)!.params.text)
+    expect(text.length).toBeLessThanOrEqual(4096)
+    expect(text).toContain('prompt 39')
+    expect(text).not.toContain('prompt 0 ')
+  })
+
+  test('empty history posts nothing', async () => {
+    const { front, registry } = setup()
+    const rec = registry.connect(info)
+    await front.sessionConnected(rec)
+    const before = sent().length
+    await front.sessionEvent(rec, { kind: 'history', reason: 'remote_on', items: [] })
+    expect(sent().length).toBe(before)
+  })
+
   test('first connect creates a topic once; reconnect reuses it', async () => {
     const { front, registry } = setup()
     const rec = registry.connect(info)

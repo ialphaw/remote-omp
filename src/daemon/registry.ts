@@ -165,6 +165,10 @@ export class SessionRegistry {
         rec.currentTool = null
         rec.lastTurnText = ev.fullText
         break
+      case 'history':
+        // Replace, not append: the extension resends the whole branch on every hello.
+        rec.timeline = ev.items.slice(-this.timelineMax).map(i => ({ at: i.at, kind: i.kind, text: i.text }))
+        break
       case 'subagent': {
         const prev = rec.subagents.get(ev.agent.id)
         rec.subagents.set(ev.agent.id, { ...ev.agent, timeline: prev?.timeline ?? [] })

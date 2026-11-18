@@ -1,4 +1,4 @@
-import type { SessionEvent, TodoPhase } from '../../protocol/messages'
+import type { HistoryItem, SessionEvent, TodoPhase } from '../../protocol/messages'
 import type { SessionRecord } from '../registry'
 
 const WHOLE_SECRETS: RegExp[] = [
@@ -84,4 +84,33 @@ export function doneStatusText(ev: TurnDone): string {
 export function turnDoneText(title: string, ev: TurnDone): string {
   const body = ev.summary.trim() ? escapeHtml(redact(ev.summary)) : '<i>(no text reply)</i>'
   return `✅ <b>${escapeHtml(title)}</b> · turn done · ${formatDuration(ev.durationMs)} · ${formatCost(ev.costUsd)}\n\n${body}`
+}
+
+const RECAP_TURNS = 5
+const RECAP_LIMIT = 4000
+
+/**
+ * HTML recap of the last few turns (your prompt plus the agent's final reply), or null when there is nothing to show.
+ * Tool lines are left out: the full transcript lives in the Mini App.
+ */
+export function historyRecapText(title: string, items: HistoryItem[]): string | null {
+  const turns: { prompt: string; reply: string }[] = []
+  for (const item of items) {
+    if (item.kind === 'user') turns.push({ prompt: item.text, reply: '' })
+    else if (item.kind === 'assistant' && turns.length > 0) turns[turns.length - 1]!.reply = item.text
+  }
+  if (turns.length === 0) return null
+  const render = (t: { prompt: string; reply: string }) =>
+    `❯ <b>${escapeHtml(redact(truncate(t.prompt.replace(/\s+/g, ' '), 300)))}</b>\n${t.reply ? escapeHtml(redact(truncate(t.reply, 600))) : '<i>(no reply)</i>'}`
+  let shown = turns.slice(-RECAP_TURNS)
+  const build = () => {
+    const head = `📜 <b>${escapeHtml(title)}</b> · ${shown.length === turns.length ? 'earlier in this session' : `last ${shown.length} of ${turns.length} turns`}`
+    return `${head}\n\n${shown.map(render).join('\n\n')}`
+  }
+  let text = build()
+  while (text.length > RECAP_LIMIT && shown.length > 1) {
+    shown = shown.slice(1)
+    text = build()
+  }
+  return text
 }

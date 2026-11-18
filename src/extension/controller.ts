@@ -4,6 +4,8 @@ import {
   type Ack,
   type Command,
   type ExtToDaemon,
+  type HistoryItem,
+  type HistoryReason,
   type RequestPayload,
   type SessionEvent,
   type SessionInfo,
@@ -25,6 +27,10 @@ export interface Host {
   resolvePlan(reviewId: string, choice: string, feedback?: string): boolean
   listModels(): string[]
   contextUsage(): Pick<Usage, 'contextPercent' | 'tokens' | 'contextWindow'>
+  /** Entries of the session's current branch, oldest first (OMP `sessionManager.getBranch()`). */
+  history(): unknown[]
+  /** Cost of the session so far in USD (OMP `sessionManager.getUsageStatistics().cost`). */
+  sessionCost(): number
   remoteOff(): void
 }
 
@@ -51,6 +57,50 @@ export function summarizeToolArgs(input: unknown): string {
   const pick = [o.command, o.path, o.file_path, o.pattern, o.query, o.url, o.i].find(v => typeof v === 'string')
   const s = typeof pick === 'string' ? pick.replace(/\s+/g, ' ').trim() : ''
   return s.length > 120 ? `${s.slice(0, 117)}...` : s
+}
+
+const HISTORY_MAX = 200
+
+function textOf(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  const parts: string[] = []
+  for (const b of content) if (b && typeof b === 'object' && 'type' in b && b.type === 'text' && 'text' in b && typeof b.text === 'string') parts.push(b.text)
+  return parts.join('\n')
+}
+
+/** Turns OMP branch entries into transcript items: user prompts, assistant text, and one line per tool call, in order. */
+export function historyFromEntries(entries: unknown[], limit = HISTORY_MAX): HistoryItem[] {
+  const items: HistoryItem[] = []
+  for (const entry of entries) {
+    if (!entry || typeof entry !== 'object' || !('type' in entry) || entry.type !== 'message' || !('message' in entry)) continue
+    const message = entry.message
+    if (!message || typeof message !== 'object' || !('role' in message) || !('content' in message)) continue
+    const at = 'timestamp' in entry && typeof entry.timestamp === 'string' ? Date.parse(entry.timestamp) || 0 : 0
+    if (message.role === 'user') {
+      const text = textOf(message.content).trim()
+      if (text) items.push({ at, kind: 'user', text })
+      continue
+    }
+    if (message.role !== 'assistant' || !Array.isArray(message.content)) continue
+    let buffer: string[] = []
+    const flush = () => {
+      const text = buffer.join('\n').trim()
+      if (text) items.push({ at, kind: 'assistant', text })
+      buffer = []
+    }
+    for (const block of message.content) {
+      if (!block || typeof block !== 'object' || !('type' in block)) continue
+      if (block.type === 'text' && 'text' in block && typeof block.text === 'string') buffer.push(block.text)
+      else if (block.type === 'toolCall' && 'name' in block && typeof block.name === 'string') {
+        flush()
+        const args = 'arguments' in block ? block.arguments : undefined
+        items.push({ at, kind: 'tool', text: `${block.name} ${summarizeToolArgs(args)}`.trim() })
+      }
+    }
+    flush()
+  }
+  return items.slice(-limit)
 }
 
 const SUMMARY_MAX = 800
@@ -81,9 +131,16 @@ export class RemoteController {
     private readonly now: () => number = Date.now,
   ) {}
 
-  hello(): void {
+  /**
+   * Introduces the session to the daemon: identity, state, the branch history, and cost so far.
+   * `reason` lets the daemon decide whether to post a recap (it skips one on plain reconnects).
+   */
+  hello(reason: HistoryReason = 'reconnect'): void {
     this.send({ type: 'hello', v: PROTOCOL_VERSION, session: this.host.sessionInfo() })
     this.emitState()
+    this.sessionCost = this.host.sessionCost()
+    this.event({ kind: 'history', reason, items: historyFromEntries(this.host.history()) })
+    this.event({ kind: 'usage', usage: { costUsd: this.sessionCost, ...this.host.contextUsage() } })
   }
 
   resendPending(): void {

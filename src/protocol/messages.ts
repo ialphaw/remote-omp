@@ -36,6 +36,15 @@ export interface SubagentInfo {
   endedAt: number | null
 }
 
+export interface HistoryItem {
+  at: number
+  kind: 'user' | 'assistant' | 'tool'
+  text: string
+}
+
+/** Why history was sent: the user just turned remote on, the session changed, or the daemon reconnected. */
+export type HistoryReason = 'remote_on' | 'switch' | 'reconnect'
+
 export type SessionEvent =
   | { kind: 'run_start'; at: number }
   | { kind: 'user_message'; text: string }
@@ -52,6 +61,7 @@ export type SessionEvent =
   | { kind: 'subagent'; agent: SubagentInfo }
   | { kind: 'subagent_message'; id: string; text: string }
   | { kind: 'turn_done'; summary: string; fullText: string; costUsd: number; durationMs: number }
+  | { kind: 'history'; reason: HistoryReason; items: HistoryItem[] }
 
 export interface PlanChoice {
   id: string

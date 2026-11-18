@@ -17,6 +17,8 @@ function fakeHost(overrides: Partial<Host> = {}) {
     resolvePlan: (id, c, f) => { calls.push(['resolvePlan', id, c, f]); return true },
     listModels: () => ['a/x', 'b/y'],
     contextUsage: () => ({ contextPercent: 42 }),
+    history: () => [],
+    sessionCost: () => 0,
     remoteOff: () => { calls.push(['remoteOff']) },
     ...overrides,
   }

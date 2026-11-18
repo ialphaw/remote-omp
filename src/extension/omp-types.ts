@@ -13,7 +13,13 @@ export interface CtxLike {
     setStatus?(key: string, text: string | undefined): void
     select(title: string, options: string[], opts?: { signal?: AbortSignal }): Promise<string | undefined>
   }
-  sessionManager: { getSessionId(): string }
+  sessionManager: {
+    getSessionId(): string
+    /** Entries on the current branch, oldest first (spike-verified on 18.22). */
+    getBranch?(): unknown[]
+    /** Spike-verified shape includes `cost` (USD) and `subagentCost`. */
+    getUsageStatistics?(): { cost?: number } | undefined
+  }
   models: { list(): ModelLike[]; current(): ModelLike | undefined; resolve(spec: string): ModelLike | undefined }
   isIdle(): boolean
   abort(): void
