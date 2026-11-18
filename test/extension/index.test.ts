@@ -7,7 +7,7 @@ import type { ExtToDaemon } from '../../src/protocol/messages'
 test('reconnect forwards an untracked pending plan review only once', () => {
   const sent: ExtToDaemon[] = []
   const controller = new RemoteController({} as Host, message => sent.push(message))
-  const review = { reviewId: 'r1', title: 'Plan', planContent: '# Plan', choices: [{ id: 'execute', label: 'Execute' }] }
+  const review = { reviewId: 'r1', title: 'Plan', planContent: '# Plan', options: [{ id: 'execute', label: 'Approve and execute', disabled: false }] }
   const context = { getPendingPlanReview: () => review } as unknown as CtxLike
 
   forwardPendingPlanReview(controller, context)

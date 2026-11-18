@@ -30,12 +30,15 @@ export interface CtxLike {
     set(request: Record<string, unknown>): Promise<{ ok: boolean; message?: string }>
   }
   resolvePlanReview(reviewId: string, choice: string, input?: { feedback?: string }): boolean
-  getPendingPlanReview?(): {
-    reviewId: string
-    title?: string
-    planContent?: string
-    choices?: { id: string; label: string }[]
-  } | undefined
+  getPendingPlanReview?(): PlanReviewRequest | undefined
+}
+
+/** `plan_review_requested` payload in OMP 18.22 (also what getPendingPlanReview returns); verified from the binary. */
+export interface PlanReviewRequest {
+  reviewId: string
+  title?: string
+  planContent?: string
+  options?: { id: string; label: string; disabled?: boolean | string }[]
 }
 
 export type AnyEvent = any

@@ -14,6 +14,7 @@ import {
   type ToolImage,
   type Usage,
 } from '../protocol/messages'
+import type { PlanReviewRequest } from './omp-types'
 
 export interface Host {
   sessionInfo(): SessionInfo
@@ -306,7 +307,11 @@ export class RemoteController {
   }
 
   onAgentEnd(messages: AgentMessageLike[] | undefined): void {
-    const list = messages ?? []
+    const all = messages ?? []
+    // Only this run: agent_end can carry earlier messages too (seen after a plan-mode turn), and a turn that ended
+    // with tool calls only must not reuse the previous turn's reply as its summary.
+    const lastUser = all.map(m => m.role).lastIndexOf('user')
+    const list = lastUser >= 0 ? all.slice(lastUser + 1) : all
     const lastAssistant = [...list].reverse().find(m => m.role === 'assistant')
     if (lastAssistant?.stopReason === 'error') this.onError(lastAssistant.errorMessage ?? 'model request failed')
     const withText = [...list].reverse().find(m => m.role === 'assistant' && assistantText(m).trim())
@@ -395,14 +400,15 @@ export class RemoteController {
     return false
   }
 
-  onPlanReviewRequested(e: { reviewId: string; title?: string; planContent?: string; choices?: { id: string; label: string }[] }): void {
+  onPlanReviewRequested(e: PlanReviewRequest): void {
     const requestId = randomUUID()
     const payload: RequestPayload = {
       kind: 'plan',
       reviewId: e.reviewId,
       title: e.title ?? 'Plan review',
       planContent: (e.planContent ?? '').slice(0, PLAN_MAX),
-      choices: (e.choices ?? []).filter(c => c.id !== 'save').map(c => ({ id: c.id, label: c.label })),
+      // "save" only makes sense on the Mac; disabled options (e.g. keep context when it is too full) are not offered.
+      choices: (e.options ?? []).filter(c => c.id !== 'save' && !c.disabled).map(c => ({ id: c.id, label: c.label })),
     }
     this.plans.set(requestId, { reviewId: e.reviewId, payload })
     this.send({ type: 'request', requestId, payload })

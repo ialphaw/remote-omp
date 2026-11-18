@@ -113,6 +113,20 @@ describe('turn events', () => {
     expect(done?.kind === 'turn_done' && done.summary.length).toBe(800)
   })
 
+  test('a turn that ends with tool calls only does not reuse the previous reply (plan-mode turn)', () => {
+    const { host } = fakeHost()
+    const c = new RemoteController(host, send)
+    c.onRunStart()
+    c.onAgentEnd([
+      { role: 'user', content: 'read the screenshot' },
+      { role: 'assistant', content: [{ type: 'text', text: 'It shows a login screen.' }] },
+      { role: 'user', content: 'plan hello.txt' },
+      { role: 'assistant', content: [{ type: 'toolCall' }] },
+      { role: 'assistant', content: [] },
+    ])
+    expect(events().find(e => e.kind === 'turn_done')).toMatchObject({ summary: '', fullText: '' })
+  })
+
   test('an errored final assistant message emits an error event', () => {
     const { host } = fakeHost()
     const c = new RemoteController(host, send)
@@ -200,15 +214,21 @@ describe('ask interception', () => {
 })
 
 describe('plan review', () => {
-  test('forwards the review without the save choice and resolves by choice id', async () => {
+  test('forwards OMP plan options without save or disabled ones and resolves by choice id', async () => {
     const { host, calls } = fakeHost()
     const c = new RemoteController(host, send)
+    // Shape copied from OMP 18.22's plan_review_requested event.
     c.onPlanReviewRequested({
       reviewId: 'r1', title: 'Plan', planContent: '# do it',
-      choices: [{ id: 'execute', label: 'Execute' }, { id: 'save', label: 'Save' }, { id: 'refine', label: 'Refine' }],
+      options: [
+        { id: 'execute', label: 'Approve and execute', disabled: false },
+        { id: 'keep', label: 'Approve and keep context', disabled: 'Context is over 80% full' },
+        { id: 'refine', label: 'Refine plan', disabled: false },
+        { id: 'save', label: 'Save', disabled: false },
+      ],
     })
     const req = sent.find(m => m.type === 'request')
-    expect(req).toMatchObject({ payload: { kind: 'plan', reviewId: 'r1', choices: [{ id: 'execute', label: 'Execute' }, { id: 'refine', label: 'Refine' }] } })
+    expect(req).toMatchObject({ payload: { kind: 'plan', reviewId: 'r1', choices: [{ id: 'execute', label: 'Approve and execute' }, { id: 'refine', label: 'Refine plan' }] } })
     const requestId = req?.type === 'request' ? req.requestId : ''
     await c.handleCommand('p1', { kind: 'resolve_plan', requestId, choice: 'refine', feedback: 'smaller steps' })
     expect(calls).toContainEqual(['resolvePlan', 'r1', 'refine', 'smaller steps'])
@@ -218,7 +238,7 @@ describe('plan review', () => {
   test('a review resolved on the Mac settles as mac', () => {
     const { host } = fakeHost()
     const c = new RemoteController(host, send)
-    c.onPlanReviewRequested({ reviewId: 'r2', choices: [] })
+    c.onPlanReviewRequested({ reviewId: 'r2', options: [] })
     const req = sent.find(m => m.type === 'request')
     const requestId = req?.type === 'request' ? req.requestId : ''
     c.onPlanReviewResolved({ reviewId: 'r2', by: 'local' })
