@@ -80,9 +80,34 @@ function textOf(content: unknown): string {
   return parts.join('\n')
 }
 
+const DETAIL_MAX = 2_000
+const OUTPUT_MAX = 4_000
+const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g
+
+function cap(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max)}\n… ${text.length - max} more characters on the Mac`
+}
+
+/** The full call as you would read it in OMP: a shell command as-is, anything else as indented JSON (intent fields dropped). */
+export function toolDetail(input: unknown): string {
+  if (!input || typeof input !== 'object') return ''
+  const args: Record<string, unknown> = { ...input }
+  if (typeof args.command === 'string') return cap(args.command, DETAIL_MAX)
+  delete args.i
+  delete args.intent
+  return Object.keys(args).length ? cap(JSON.stringify(args, null, 2), DETAIL_MAX) : ''
+}
+
+/** A tool result's text content with terminal colour codes removed. */
+export function toolOutput(result: unknown): string {
+  const content = result && typeof result === 'object' && 'content' in result ? result.content : result
+  return cap(textOf(content).replace(ANSI, '').replace(/\s+$/, ''), OUTPUT_MAX)
+}
+
 /** Turns OMP branch entries into transcript items: user prompts, assistant text, and one line per tool call, in order. */
 export function historyFromEntries(entries: unknown[], limit = HISTORY_MAX): HistoryItem[] {
   const items: HistoryItem[] = []
+  const toolsById = new Map<string, HistoryItem>()
   for (const entry of entries) {
     if (!entry || typeof entry !== 'object' || !('type' in entry) || entry.type !== 'message' || !('message' in entry)) continue
     const message = entry.message
@@ -91,6 +116,14 @@ export function historyFromEntries(entries: unknown[], limit = HISTORY_MAX): His
     if (message.role === 'user') {
       const text = textOf(message.content).trim()
       if (text) items.push({ at, kind: 'user', text })
+      continue
+    }
+    if (message.role === 'toolResult') {
+      const tool = 'toolCallId' in message && typeof message.toolCallId === 'string' ? toolsById.get(message.toolCallId) : undefined
+      if (tool) {
+        tool.output = toolOutput(message.content)
+        if ('isError' in message && message.isError === true) tool.isError = true
+      }
       continue
     }
     if (message.role !== 'assistant' || !Array.isArray(message.content)) continue
@@ -106,7 +139,12 @@ export function historyFromEntries(entries: unknown[], limit = HISTORY_MAX): His
       else if (block.type === 'toolCall' && 'name' in block && typeof block.name === 'string') {
         flush()
         const args = 'arguments' in block ? block.arguments : undefined
-        items.push({ at, kind: 'tool', text: `${block.name} ${summarizeToolArgs(args)}`.trim() })
+        const item: HistoryItem = { at, kind: 'tool', text: `${block.name} ${summarizeToolArgs(args)}`.trim(), detail: toolDetail(args) }
+        if ('id' in block && typeof block.id === 'string') {
+          item.toolCallId = block.id
+          toolsById.set(block.id, item)
+        }
+        items.push(item)
       }
     }
     flush()
@@ -257,11 +295,11 @@ export class RemoteController {
   }
 
   onToolStart(toolCallId: string, toolName: string, input: unknown): void {
-    this.event({ kind: 'tool_start', toolCallId, toolName, summary: summarizeToolArgs(input) })
+    this.event({ kind: 'tool_start', toolCallId, toolName, summary: summarizeToolArgs(input), detail: toolDetail(input) })
   }
 
-  onToolEnd(toolCallId: string, toolName: string, isError: boolean): void {
-    this.event({ kind: 'tool_end', toolCallId, toolName, isError })
+  onToolEnd(toolCallId: string, toolName: string, isError: boolean, result?: unknown): void {
+    this.event({ kind: 'tool_end', toolCallId, toolName, isError, output: toolOutput(result) })
   }
 
   onTodos(details: unknown): void {

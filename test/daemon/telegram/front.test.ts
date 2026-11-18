@@ -165,7 +165,7 @@ describe('topics and notifications', () => {
     await front.sessionEvent(rec, runStart)
     const statusId = 501
     expect(sent().at(-1)?.params).toMatchObject({ text: expect.stringContaining('⏳ working'), disable_notification: true })
-    const tool = { kind: 'tool_start' as const, toolCallId: 't', toolName: 'bash', summary: 'ls' }
+    const tool = { kind: 'tool_start' as const, toolCallId: 't', toolName: 'bash', summary: 'ls', detail: 'ls' }
     registry.applyEvent('s1', tool)
     await front.sessionEvent(rec, tool)
     expect(sent('editMessageText').at(-1)?.params).toMatchObject({ message_id: statusId, text: expect.stringContaining('🔧 bash ls') })

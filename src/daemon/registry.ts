@@ -3,11 +3,19 @@ import type { RequestPayload, SessionEvent, SessionInfo, SubagentInfo, TodoPhase
 export type SessionStatus = 'working' | 'idle' | 'waiting' | 'offline'
 
 export interface TimelineItem {
+  /** Unique within the session for the daemon's lifetime; the Mini App keys expanded tool calls by it. */
+  id: number
   at: number
   kind: 'user' | 'assistant' | 'tool' | 'notice'
   text: string
   isError?: boolean
+  /** Tool items: OMP's call id, the full call, and the output (kept out of the polled timeline; fetched on expand). */
+  toolCallId?: string
+  detail?: string
+  output?: string
 }
+
+type NewItem = Omit<TimelineItem, 'id'>
 
 export interface PendingRequest {
   requestId: string
@@ -31,6 +39,8 @@ export interface SessionRecord {
   runStartedAt: number | null
   lastActivity: number
   timeline: TimelineItem[]
+  /** Last assigned TimelineItem id. */
+  seq: number
   subagents: Map<string, SubagentView>
   requests: Map<string, PendingRequest>
   /** toolCallId -> toolName for approvals waiting on the Mac. */
@@ -81,6 +91,7 @@ export class SessionRegistry {
       runStartedAt: null,
       lastActivity: this.now(),
       timeline: [],
+      seq: 0,
       subagents: new Map(),
       requests: new Map(),
       approvals: new Map(),
@@ -129,12 +140,18 @@ export class SessionRegistry {
         break
       case 'tool_start':
         rec.currentTool = ev.summary ? `${ev.toolName} ${ev.summary}` : ev.toolName
-        this.push(rec, { at: now, kind: 'tool', text: rec.currentTool })
+        this.push(rec, { at: now, kind: 'tool', text: rec.currentTool, toolCallId: ev.toolCallId, detail: ev.detail })
         break
-      case 'tool_end':
+      case 'tool_end': {
         rec.currentTool = null
-        if (ev.isError) this.push(rec, { at: now, kind: 'tool', text: `${ev.toolName} failed`, isError: true })
+        let item: TimelineItem | undefined
+        for (let n = rec.timeline.length - 1; n >= 0 && !item; n--) if (rec.timeline[n]!.toolCallId === ev.toolCallId) item = rec.timeline[n]
+        if (item) {
+          item.output = ev.output
+          if (ev.isError) item.isError = true
+        } else if (ev.isError) this.push(rec, { at: now, kind: 'tool', text: `${ev.toolName} failed`, isError: true, output: ev.output })
         break
+      }
       case 'todos':
         rec.todos = ev.phases
         break
@@ -167,7 +184,7 @@ export class SessionRegistry {
         break
       case 'history':
         // Replace, not append: the extension resends the whole branch on every hello.
-        rec.timeline = ev.items.slice(-this.timelineMax).map(i => ({ at: i.at, kind: i.kind, text: i.text }))
+        rec.timeline = ev.items.slice(-this.timelineMax).map(i => ({ ...i, id: ++rec.seq }))
         break
       case 'subagent': {
         const prev = rec.subagents.get(ev.agent.id)
@@ -202,8 +219,12 @@ export class SessionRegistry {
     return req
   }
 
-  private push(rec: SessionRecord, item: TimelineItem): void {
-    rec.timeline.push(item)
+  item(sessionId: string, id: number): TimelineItem | undefined {
+    return this.sessions.get(sessionId)?.timeline.find(t => t.id === id)
+  }
+
+  private push(rec: SessionRecord, item: NewItem): void {
+    rec.timeline.push({ ...item, id: ++rec.seq })
     if (rec.timeline.length > this.timelineMax) rec.timeline.splice(0, rec.timeline.length - this.timelineMax)
   }
 }

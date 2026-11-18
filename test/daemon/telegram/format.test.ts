@@ -82,7 +82,7 @@ describe('status and notifications', () => {
     const r = new SessionRegistry(() => 0)
     const rec = r.connect({ sessionId: 's', title: 't', cwd: '/c', model: 'm', thinking: 'h' })
     r.applyEvent('s', { kind: 'run_start', at: 0 })
-    r.applyEvent('s', { kind: 'tool_start', toolCallId: 'x', toolName: 'bash', summary: 'bun test' })
+    r.applyEvent('s', { kind: 'tool_start', toolCallId: 'x', toolName: 'bash', summary: 'bun test', detail: 'bun test' })
     r.applyEvent('s', { kind: 'usage', usage: { costUsd: 0.5, contextPercent: 40 } })
     expect(statusText(rec, 65_000)).toBe('⏳ working · 1m05s\n🔧 bash bun test\n💲 $0.50 · ctx 40%')
   })

@@ -40,6 +40,11 @@ export interface HistoryItem {
   at: number
   kind: 'user' | 'assistant' | 'tool'
   text: string
+  /** Tool items only: the call id, the full call, and its output (both size-capped by the extension). */
+  toolCallId?: string
+  detail?: string
+  output?: string
+  isError?: boolean
 }
 
 /** Why history was sent: the user just turned remote on, the session changed, or the daemon reconnected. */
@@ -49,8 +54,8 @@ export type SessionEvent =
   | { kind: 'run_start'; at: number }
   | { kind: 'user_message'; text: string }
   | { kind: 'assistant_message'; text: string }
-  | { kind: 'tool_start'; toolCallId: string; toolName: string; summary: string }
-  | { kind: 'tool_end'; toolCallId: string; toolName: string; isError: boolean }
+  | { kind: 'tool_start'; toolCallId: string; toolName: string; summary: string; detail: string }
+  | { kind: 'tool_end'; toolCallId: string; toolName: string; isError: boolean; output: string }
   | { kind: 'todos'; phases: TodoPhase[] }
   | { kind: 'usage'; usage: Usage }
   | { kind: 'state'; model: string; thinking: string; modes: string }

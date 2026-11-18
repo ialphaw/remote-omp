@@ -6,7 +6,7 @@ const THINKING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh']
 const GLYPH = { working: '●', idle: '○', waiting: '?', offline: '×' }
 const STATE_TEXT = { idle: 'idle', waiting: 'needs you', offline: 'offline' }
 
-const state = { view: 'list', sessionId: null, tab: 'chat', sessions: [], detail: null, sheet: false, models: null, error: null, targetApplied: false, openSub: null, composerDraft: '', askDraftRequestId: null }
+const state = { view: 'list', sessionId: null, tab: 'chat', sessions: [], detail: null, sheet: false, models: null, error: null, targetApplied: false, openSub: null, composerDraft: '', askDraftRequestId: null, openTools: new Set(), toolBodies: new Map(), toolLoading: new Set(), stickToEnd: false }
 
 function h(tag, attrs, ...children) {
   const el = document.createElement(tag)
@@ -221,15 +221,53 @@ function md(src) {
   return out
 }
 
+const toolKey = i => `${state.sessionId}:${i.id}`
+
+async function loadTool(i) {
+  const key = toolKey(i)
+  if (state.toolBodies.has(key) || state.toolLoading.has(key)) return
+  state.toolLoading.add(key)
+  try {
+    state.toolBodies.set(key, await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/items/${i.id}`))
+  } catch (e) {
+    state.toolBodies.set(key, { detail: '', output: `! ${e.message}`, isError: true })
+  } finally {
+    state.toolLoading.delete(key)
+    render()
+  }
+}
+
+function toolBody(i) {
+  if (!i.hasBody) return [h('div', { class: 'tool-empty' }, 'nothing recorded for this call')]
+  const body = state.toolBodies.get(toolKey(i))
+  if (!body) return [h('div', { class: 'tool-empty' }, 'loading…')]
+  return [
+    body.detail ? h('pre', { class: 'tool-call' }, body.detail) : null,
+    body.output
+      ? h('pre', { class: `tool-out${body.isError ? ' error' : ''}` }, body.output)
+      : h('div', { class: 'tool-empty' }, state.detail && state.detail.status === 'working' ? 'running…' : 'no output'),
+  ]
+}
+
 function logLine(i) {
   if (i.kind === 'tool') {
     const flat = i.text.replace(/\s+/g, ' ').trim()
     const space = flat.indexOf(' ')
     const name = space === -1 ? flat : flat.slice(0, space)
     const arg = space === -1 ? '' : flat.slice(space + 1)
-    return h('details', { class: `line tool${i.isError ? ' error' : ''}` },
+    const key = toolKey(i)
+    const isOpen = state.openTools.has(key)
+    // Open state lives in `state`, so the 2.5 s redraw keeps an expanded call expanded.
+    if (isOpen && i.hasBody) loadTool(i)
+    return h('details', {
+      class: `line tool${i.isError ? ' error' : ''}`,
+      open: isOpen,
+      ontoggle: e => {
+        if (e.currentTarget.open) { state.openTools.add(key); if (i.hasBody) loadTool(i) } else state.openTools.delete(key)
+      },
+    },
       h('summary', {}, h('span', { class: 'tool-name' }, name), arg ? h('span', { class: 'tool-arg' }, arg) : null),
-      h('pre', { class: 'tool-full' }, i.text))
+      ...(isOpen ? toolBody(i) : []))
   }
   if (i.kind === 'user') return h('div', { class: 'line user' }, h('span', { class: 'pfx' }, '❯'), i.text)
   if (i.kind === 'notice') return h('div', { class: `line notice${i.isError ? ' error' : ''}` }, h('span', { class: 'pfx' }, i.isError ? '!' : '#'), i.text)
@@ -301,7 +339,7 @@ function viewSession() {
     await command({ kind: 'prompt', text }, d.status === 'working' ? 'Steered' : 'Sent')
   }
   const dock = h('footer', { class: 'dock' },
-    h('nav', { class: 'panes' }, ...['chat', 'activity', 'info'].map(t => h('button', { class: state.tab === t ? 'on' : '', onclick: () => { state.tab = t; render() } }, t))),
+    h('nav', { class: 'panes' }, ...['chat', 'activity', 'info'].map(t => h('button', { class: state.tab === t ? 'on' : '', onclick: () => { state.tab = t; state.stickToEnd = t === 'chat'; render() } }, t))),
     h('div', { class: 'composer' }, h('span', { class: 'pfx' }, '❯'), input, h('button', { class: 'send', disabled: offline, onclick: send, 'aria-label': 'Send' }, '⏎')))
   return [header, ...viewRequest(d), body, dock, state.sheet ? viewSheet(d) : null]
 }
@@ -338,9 +376,17 @@ function viewSheet(d) {
 
 function render() {
   const app = document.getElementById('app')
+  const scroller = document.scrollingElement || document.documentElement
+  const canScroll = Boolean(scroller) && typeof window.scrollTo === 'function'
+  // Follow new output like a terminal, but only if you were already reading the end.
+  const nearEnd = canScroll && scroller.scrollHeight - (scroller.scrollTop + window.innerHeight) < 80
   const nodes = state.error ? [h('header', { class: 'bar' }, h('span', { class: 'tag' }, 'omp')), h('p', { class: 'err' }, `! ${state.error}`)] : state.view === 'list' ? viewList() : viewSession()
   app.replaceChildren(...nodes.filter(Boolean))
   if (tg && tg.BackButton) { if (state.view === 'session') tg.BackButton.show(); else tg.BackButton.hide() }
+  if (canScroll && state.view === 'session' && state.tab === 'chat' && state.detail && (state.stickToEnd || nearEnd)) {
+    window.scrollTo(0, scroller.scrollHeight)
+    state.stickToEnd = false
+  }
 }
 function preserveEditing() {
   const app = document.getElementById('app')
@@ -366,13 +412,15 @@ async function refresh() {
       const detail = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}`)
       state.detail = detail
       if (state.askDraftRequestId && !detail.requests.some(r => r.requestId === state.askDraftRequestId)) state.askDraftRequestId = null
+      // An expanded call fetched before it finished has no output yet; drop it so this redraw fetches the result.
+      for (const key of state.openTools) if (state.toolBodies.get(key)?.output === '') state.toolBodies.delete(key)
     }
     state.error = null
   } catch (e) { state.error = e.message }
   if ((!state.sheet || state.view !== 'session') && (state.view !== 'session' || !preserveEditing())) render()
 }
 
-function open(id) { state.view = 'session'; state.sessionId = id; state.detail = null; state.models = null; state.tab = 'chat'; state.composerDraft = ''; state.askDraftRequestId = null; render(); return refresh() }
+function open(id) { state.view = 'session'; state.sessionId = id; state.detail = null; state.models = null; state.tab = 'chat'; state.composerDraft = ''; state.askDraftRequestId = null; state.stickToEnd = true; render(); return refresh() }
 function back() { state.view = 'list'; state.sessionId = null; state.detail = null; state.sheet = false; state.composerDraft = ''; state.askDraftRequestId = null; render(); return refresh() }
 
 if (tg && tg.BackButton) tg.BackButton.onClick(back)

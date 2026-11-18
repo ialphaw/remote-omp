@@ -15,9 +15,10 @@ test('history replaces the timeline, so a reconnect does not duplicate it', () =
   ]
   r.applyEvent('s1', { kind: 'history', reason: 'remote_on', items })
   r.applyEvent('s1', { kind: 'history', reason: 'reconnect', items })
-  expect(rec.timeline).toEqual([
+  expect(rec.timeline.map(({ id: _id, ...t }) => t)).toEqual([
     { at: 2, kind: 'tool', text: 'bash ls' },
     { at: 3, kind: 'assistant', text: 'b' },
     { at: 4, kind: 'user', text: 'c' },
   ])
+  expect(new Set(rec.timeline.map(t => t.id)).size).toBe(3)
 })

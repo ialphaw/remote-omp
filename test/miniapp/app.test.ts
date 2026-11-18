@@ -62,25 +62,29 @@ class FakeElement extends FakeNode {
 const appSource = readFileSync(new URL('../../src/miniapp/app.js', import.meta.url), 'utf8')
 const exposedSource = appSource.replace(/\nrefresh\(\)\s*$/, '\nglobalThis.__test = { open, refresh, state }; globalThis.__initialRefresh = refresh()')
 
-function harness(detail: Record<string, unknown>) {
+function harness(detail: Record<string, unknown>, routes: Record<string, unknown> = {}) {
   const root = new FakeElement('div')
   const body = new FakeElement('body')
   const toast = new FakeElement('div')
+  const scroller = { scrollHeight: 5000, scrollTop: 0 }
+  const scrolls: number[] = []
+  const fetched: string[] = []
   const document = {
     visibilityState: 'visible',
     activeElement: body as FakeElement,
+    scrollingElement: scroller,
     getElementById: (id: string) => id === 'app' ? root : toast,
     createElement: (tag: string) => new FakeElement(tag),
     createTextNode: (text: string) => new FakeTextNode(text),
   }
   const context: Record<string, any> = {
-    window: {},
+    window: { innerHeight: 800, scrollTo: (_x: number, y: number) => { scrolls.push(y); scroller.scrollTop = y } },
     document,
     Node: FakeNode,
-    fetch: async (path: string) => ({
-      ok: true,
-      json: async () => path === '/api/sessions' ? { sessions: [], target: null } : detail,
-    }),
+    fetch: async (path: string) => {
+      fetched.push(path)
+      return { ok: true, json: async () => path in routes ? routes[path] : path === '/api/sessions' ? { sessions: [], target: null } : detail }
+    },
     setInterval: () => 1,
     clearTimeout: () => {},
     setTimeout: () => 1,
@@ -89,7 +93,7 @@ function harness(detail: Record<string, unknown>) {
     console,
   }
   runInNewContext(exposedSource, context)
-  return { root, body, document, app: context.__test as { open(id: string): Promise<void>; refresh(): Promise<void>; state: Record<string, any> }, initialRefresh: context.__initialRefresh as Promise<void> }
+  return { root, body, document, scroller, scrolls, fetched, app: context.__test as { open(id: string): Promise<void>; refresh(): Promise<void>; state: Record<string, any> }, initialRefresh: context.__initialRefresh as Promise<void> }
 }
 
 function find(root: FakeElement, predicate: (el: FakeElement) => boolean): FakeElement | undefined {
@@ -131,6 +135,70 @@ describe('Mini App markdown', () => {
     await h.app.open('s1')
     expect(find(h.root, el => el.className === 'tool-name')?.textContent).toBe('eval')
     expect(find(h.root, el => el.className === 'tool-arg')?.textContent).toBe('Close preview tab')
+  })
+})
+
+// Zero-delay yield: lets the Mini App's fire-and-forget loadTool() fetch settle; not a duration guess.
+const tick = () => Bun.sleep(0)
+
+describe('Mini App tool calls', () => {
+  const toolDetail = { ...baseDetail, timeline: [{ id: 7, at: 1, kind: 'tool', text: 'bash ls -la', hasBody: true }] }
+  const ITEM = '/api/sessions/s1/items/7'
+
+  test('expanding a call shows the call and its output, and it stays expanded across refreshes', async () => {
+    const h = harness(toolDetail, { [ITEM]: { detail: 'ls -la', output: 'a\nb', isError: false } })
+    await h.initialRefresh
+    await h.app.open('s1')
+    const details = find(h.root, el => el.tagName === 'details')! as FakeElement & { open?: boolean }
+    details.open = true
+    fire(details, 'toggle')
+    await tick()
+    expect(find(h.root, el => el.className === 'tool-call')?.textContent).toBe('ls -la')
+    expect(find(h.root, el => el.className === 'tool-out')?.textContent).toBe('a\nb')
+
+    await h.app.refresh()
+    const again = find(h.root, el => el.tagName === 'details')!
+    expect(again.attrs.has('open')).toBe(true)
+    expect(find(again, el => el.className === 'tool-out')?.textContent).toBe('a\nb')
+    expect(h.fetched.filter(p => p === ITEM)).toHaveLength(1)
+  })
+
+  test('a call expanded while running picks up its output on the next refresh', async () => {
+    const routes: Record<string, unknown> = { [ITEM]: { detail: 'ls -la', output: '', isError: false } }
+    const h = harness({ ...toolDetail, status: 'working' }, routes)
+    await h.initialRefresh
+    await h.app.open('s1')
+    const details = find(h.root, el => el.tagName === 'details')! as FakeElement & { open?: boolean }
+    details.open = true
+    fire(details, 'toggle')
+    await tick()
+    expect(find(h.root, el => el.className === 'tool-empty')?.textContent).toBe('running…')
+    routes[ITEM] = { detail: 'ls -la', output: 'done', isError: false }
+    await h.app.refresh()
+    await tick()
+    expect(find(h.root, el => el.className === 'tool-out')?.textContent).toBe('done')
+  })
+})
+
+describe('Mini App scrolling', () => {
+  test('opening a session jumps to the end of the transcript', async () => {
+    const h = harness({ ...baseDetail, timeline: [{ id: 1, at: 1, kind: 'assistant', text: 'hi' }] })
+    await h.initialRefresh
+    await h.app.open('s1')
+    expect(h.scrolls.at(-1)).toBe(5000)
+  })
+
+  test('a refresh follows new output only while you are at the end', async () => {
+    const h = harness({ ...baseDetail, timeline: [{ id: 1, at: 1, kind: 'assistant', text: 'hi' }] })
+    await h.initialRefresh
+    await h.app.open('s1')
+    const before = h.scrolls.length
+    h.scroller.scrollTop = 1000
+    await h.app.refresh()
+    expect(h.scrolls.length).toBe(before)
+    h.scroller.scrollTop = 4200
+    await h.app.refresh()
+    expect(h.scrolls.length).toBe(before + 1)
   })
 })
 

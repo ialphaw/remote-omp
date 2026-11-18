@@ -52,6 +52,20 @@ describe('Mini App API', () => {
     expect(body.sessions).toMatchObject([{ sessionId: 's1', project: 'jange', status: 'waiting', model: 'a/opus' }])
   })
 
+  test('tool bodies stay out of the timeline and come back redacted from the item endpoint', async () => {
+    const { req, registry } = setup()
+    registry.applyEvent('s1', { kind: 'tool_start', toolCallId: 't', toolName: 'bash', summary: 'env', detail: 'export API_KEY=abcdef123' })
+    registry.applyEvent('s1', { kind: 'tool_end', toolCallId: 't', toolName: 'bash', isError: false, output: 'TOKEN=zzzzzzzzz\nok' })
+    const body = await (await req('/api/sessions/s1')).json()
+    const tool = body.timeline.find((t: { kind: string }) => t.kind === 'tool')
+    expect(tool).toMatchObject({ kind: 'tool', text: 'bash env', hasBody: true })
+    expect(tool.output).toBeUndefined()
+    expect(tool.detail).toBeUndefined()
+    const item = await (await req(`/api/sessions/s1/items/${tool.id}`)).json()
+    expect(item).toEqual({ detail: 'export API_KEY=[redacted]', output: 'TOKEN=[redacted]\nok', isError: false })
+    expect((await req('/api/sessions/s1/items/99999')).status).toBe(404)
+  })
+
   test('session detail redacts timeline and parses ask forms', async () => {
     const { req } = setup()
     const body = await (await req('/api/sessions/s1')).json()
@@ -83,7 +97,7 @@ describe('Mini App API', () => {
   })
   test('redacts every session-derived string in API detail', async () => {
     const { req, registry } = setup()
-    registry.applyEvent('s1', { kind: 'tool_start', toolCallId: 't', toolName: 'bash', summary: 'token=abcdef123' })
+    registry.applyEvent('s1', { kind: 'tool_start', toolCallId: 't', toolName: 'bash', summary: 'token=abcdef123', detail: 'export token=abcdef123' })
     registry.applyEvent('s1', { kind: 'todos', phases: [{ name: 'token=abcdef123', tasks: [{ content: 'token=abcdef123', status: 'pending' }] }] })
     registry.applyEvent('s1', { kind: 'subagent', agent: {
       id: 'A', name: 'token=abcdef123', parentId: 'Main', model: 'm', status: 'running',

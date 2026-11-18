@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { historyFromEntries, RemoteController, type Host } from '../../src/extension/controller'
+import { historyFromEntries, RemoteController, toolDetail, toolOutput, type Host } from '../../src/extension/controller'
 import type { ExtToDaemon } from '../../src/protocol/messages'
 
 const at = (s: string) => `2026-11-18T08:00:${s}.000Z`
@@ -7,17 +7,17 @@ const ENTRIES = [
   { type: 'model_change', timestamp: at('00'), model: 'x' },
   { type: 'message', timestamp: at('01'), message: { role: 'user', content: [{ type: 'text', text: 'run echo hi' }] } },
   { type: 'custom', timestamp: at('02') },
-  { type: 'message', timestamp: at('03'), message: { role: 'assistant', content: [{ type: 'toolCall', name: 'bash', arguments: { command: 'echo hi' } }] } },
-  { type: 'message', timestamp: at('04'), message: { role: 'toolResult', toolName: 'bash', content: [{ type: 'text', text: 'hi' }] } },
+  { type: 'message', timestamp: at('03'), message: { role: 'assistant', content: [{ type: 'toolCall', id: 'call1', name: 'bash', arguments: { command: 'echo hi', i: 'Echoing' } }] } },
+  { type: 'message', timestamp: at('04'), message: { role: 'toolResult', toolCallId: 'call1', toolName: 'bash', isError: true, content: [{ type: 'text', text: '\u001b[31mhi\u001b[0m\n' }] } },
   { type: 'message', timestamp: at('05'), message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'hmm' }, { type: 'text', text: 'It printed hi.' }] } },
   { type: 'message', timestamp: at('06'), message: { role: 'user', content: '   ' } },
 ]
 
 describe('historyFromEntries', () => {
-  test('keeps user prompts, assistant text and tool calls in order; skips the rest', () => {
+  test('keeps prompts, assistant text and tool calls in order, with each call and its cleaned-up output', () => {
     expect(historyFromEntries(ENTRIES)).toEqual([
       { at: Date.parse(at('01')), kind: 'user', text: 'run echo hi' },
-      { at: Date.parse(at('03')), kind: 'tool', text: 'bash echo hi' },
+      { at: Date.parse(at('03')), kind: 'tool', text: 'bash echo hi', toolCallId: 'call1', detail: 'echo hi', output: 'hi', isError: true },
       { at: Date.parse(at('05')), kind: 'assistant', text: 'It printed hi.' },
     ])
   })
@@ -28,6 +28,28 @@ describe('historyFromEntries', () => {
 
   test('tolerates malformed entries', () => {
     expect(historyFromEntries([null, 42, { type: 'message' }, { type: 'message', message: { role: 'user', content: 7 } }])).toEqual([])
+  })
+})
+
+describe('tool bodies', () => {
+  test('detail shows a shell command as-is and other calls as JSON without intent fields', () => {
+    expect(toolDetail({ command: 'ls -la', i: 'Listing' })).toBe('ls -la')
+    expect(toolDetail({ language: 'js', title: 'Close tab', code: 'await x()', i: 'Closing' })).toBe('{\n  "language": "js",\n  "title": "Close tab",\n  "code": "await x()"\n}')
+    expect(toolDetail({ i: 'only intent' })).toBe('')
+  })
+
+  test('output strips colour codes and caps very long results', () => {
+    expect(toolOutput({ content: [{ type: 'text', text: '\u001b[32mok\u001b[0m\n\n' }] })).toBe('ok')
+    const long = toolOutput({ content: [{ type: 'text', text: 'x'.repeat(5000) }] })
+    expect(long.startsWith('x'.repeat(4000))).toBe(true)
+    expect(long).toEndWith('… 1000 more characters on the Mac')
+  })
+
+  test('tool_end carries the output', () => {
+    const sent: ExtToDaemon[] = []
+    const c = new RemoteController({} as unknown as Host, m => { sent.push(m) })
+    c.onToolEnd('t', 'bash', true, { content: [{ type: 'text', text: 'boom' }] })
+    expect(sent).toEqual([{ type: 'event', event: { kind: 'tool_end', toolCallId: 't', toolName: 'bash', isError: true, output: 'boom' } }])
   })
 })
 

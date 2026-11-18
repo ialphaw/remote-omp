@@ -216,7 +216,8 @@ export default function remoteOmp(pi: PiLike) {
     const s = sub(c)
     s?.ctl?.onSubagentTool(s.id, String(e?.toolName ?? ''), e?.args)
   })
-  pi.on('tool_execution_end', (e, c) => main(c)?.onToolEnd(String(e?.toolCallId ?? ''), String(e?.toolName ?? ''), e?.isError === true))
+  // Spike-verified: `result` is `{ content: [{ type: 'text', text }], details }`.
+  pi.on('tool_execution_end', (e, c) => main(c)?.onToolEnd(String(e?.toolCallId ?? ''), String(e?.toolName ?? ''), e?.isError === true, e?.result))
   pi.on('tool_result', (e, c) => {
     if (e?.toolName === 'todo') main(c)?.onTodos(e?.details)
     return undefined

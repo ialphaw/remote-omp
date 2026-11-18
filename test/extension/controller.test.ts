@@ -132,7 +132,7 @@ describe('turn events', () => {
   test('tool start carries a short argument summary', () => {
     const { host } = fakeHost()
     new RemoteController(host, send).onToolStart('t1', 'bash', { command: 'bun test' })
-    expect(events()).toEqual([{ kind: 'tool_start', toolCallId: 't1', toolName: 'bash', summary: 'bun test' }])
+    expect(events()).toEqual([{ kind: 'tool_start', toolCallId: 't1', toolName: 'bash', summary: 'bun test', detail: 'bun test' }])
   })
 
   test('tool summaries fall back to titles, intents and the first line of code', () => {

@@ -64,7 +64,8 @@ async function detail(r: SessionRecord) {
   )
   return {
     ...summary(r),
-    timeline: r.timeline.map(t => ({ ...t, text: redact(t.text) })),
+    // Tool bodies stay out of the 2.5 s poll; the Mini App fetches one when you expand it.
+    timeline: r.timeline.map(t => ({ id: t.id, at: t.at, kind: t.kind, text: redact(t.text), isError: t.isError, hasBody: Boolean(t.detail || t.output) })),
     todos: r.todos,
     approvals: [...r.approvals.entries()].map(([toolCallId, toolName]) => ({ toolCallId, toolName })),
     requests,
@@ -88,13 +89,18 @@ export function createHandler(deps: ApiDeps): (req: Request) => Promise<Response
     if (req.method === 'GET' && path === '/api/sessions') {
       return json({ target: deps.menuTarget(), sessions: deps.registry.list().map(summary) })
     }
-    const m = path.match(/^\/api\/sessions\/([^/]+)(?:\/(command|ask)(?:\/([^/]+))?)?$/)
+    const m = path.match(/^\/api\/sessions\/([^/]+)(?:\/(command|ask|items)(?:\/([^/]+))?)?$/)
     if (!m) return json({ error: 'not found' }, 404)
     const sessionId = decodeURIComponent(m[1]!)
     const rec = deps.registry.get(sessionId)
     if (!rec) return json({ error: 'unknown session' }, 404)
 
     if (req.method === 'GET' && !m[2]) return json(await detail(rec))
+    if (req.method === 'GET' && m[2] === 'items' && m[3]) {
+      const item = deps.registry.item(sessionId, Number(m[3]))
+      if (!item) return json({ error: 'unknown item' }, 404)
+      return json({ detail: redact(item.detail ?? ''), output: redact(item.output ?? ''), isError: Boolean(item.isError) })
+    }
     if (req.method === 'POST' && m[2] === 'command') {
       const body = (await req.json().catch(() => null)) as { command?: { kind?: unknown } } | null
       const kind = body?.command?.kind
