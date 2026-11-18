@@ -1,15 +1,16 @@
 import { connect, type Socket } from 'node:net'
 import { daemonDecoder, encode, type Command, type ExtToDaemon } from '../protocol/messages'
 
-export type BridgeState = 'connected' | 'retrying' | 'failed' | 'closed'
+export type BridgeState = 'connected' | 'retrying' | 'closed'
 
 export interface BridgeOptions {
   path: string
   onCommand: (commandId: string, command: Command) => void
   onConnected: () => void
   onState: (state: BridgeState) => void
+  /** First retry delay; doubles per failed attempt up to maxRetryMs. Never gives up: daemon outages can outlast any fixed window. */
   retryEveryMs?: number
-  giveUpAfterMs?: number
+  maxRetryMs?: number
 }
 
 const safe = (fn: () => void) => {
@@ -24,7 +25,7 @@ export class Bridge {
   private sock: Socket | null = null
   private stopped = true
   private retryTimer: ReturnType<typeof setTimeout> | undefined
-  private failingSince: number | null = null
+  private retryDelay: number | null = null
 
   constructor(private readonly opts: BridgeOptions) {}
 
@@ -34,7 +35,7 @@ export class Bridge {
 
   start(): void {
     this.stopped = false
-    this.failingSince = null
+    this.retryDelay = null
     this.dial()
   }
 
@@ -63,7 +64,7 @@ export class Bridge {
         return
       }
       this.sock = s
-      this.failingSince = null
+      this.retryDelay = null
       safe(() => this.opts.onState('connected'))
       safe(() => this.opts.onConnected())
     })
@@ -81,16 +82,11 @@ export class Bridge {
   }
 
   private scheduleRetry(): void {
-    const now = Date.now()
-    this.failingSince ??= now
-    if (now - this.failingSince >= (this.opts.giveUpAfterMs ?? 60_000)) {
-      this.stopped = true
-      safe(() => this.opts.onState('failed'))
-      return
-    }
+    const first = this.opts.retryEveryMs ?? 5_000
+    this.retryDelay = this.retryDelay === null ? first : Math.min(this.retryDelay * 2, this.opts.maxRetryMs ?? 30_000)
     safe(() => this.opts.onState('retrying'))
     this.retryTimer = setTimeout(() => safe(() => {
       if (!this.stopped) this.dial()
-    }), this.opts.retryEveryMs ?? 5_000)
+    }), this.retryDelay)
   }
 }

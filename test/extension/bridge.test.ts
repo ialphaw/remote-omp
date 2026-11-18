@@ -49,7 +49,7 @@ describe('Bridge', () => {
   test('retries until the daemon appears', async () => {
     const path = sockPath()
     const states: BridgeState[] = []
-    const b = new Bridge({ path, onCommand: () => {}, onConnected: () => {}, onState: st => states.push(st), retryEveryMs: 50, giveUpAfterMs: 5000 })
+    const b = new Bridge({ path, onCommand: () => {}, onConnected: () => {}, onState: st => states.push(st), retryEveryMs: 50 })
     b.start()
     await until(() => states.includes('retrying'))
     const s = server(path)
@@ -58,20 +58,25 @@ describe('Bridge', () => {
     s.srv.stop(true)
   })
 
-  test('gives up after giveUpAfterMs and reports failed', async () => {
+  test('keeps retrying past a long outage, backing off up to maxRetryMs', async () => {
     const path = sockPath()
-    const states: BridgeState[] = []
-    const b = new Bridge({ path, onCommand: () => {}, onConnected: () => {}, onState: st => states.push(st), retryEveryMs: 20, giveUpAfterMs: 100 })
+    const dials: number[] = []
+    const b = new Bridge({ path, onCommand: () => {}, onConnected: () => {}, onState: st => { if (st === 'retrying') dials.push(Date.now()) }, retryEveryMs: 10, maxRetryMs: 40 })
     b.start()
-    await until(() => states.at(-1) === 'failed')
-    expect(b.connected).toBe(false)
+    await until(() => dials.length >= 6)
+    const gaps = dials.slice(1).map((t, i) => t - dials[i]!)
+    expect(gaps.slice(-2).every(g => g >= 35 && g < 200)).toBe(true)
+    const s = server(path)
+    await until(() => b.connected)
+    b.stop()
+    s.srv.stop(true)
   })
 
   test('reconnects after the daemon restarts', async () => {
     const path = sockPath()
     let s = server(path)
     let connectedCalls = 0
-    const b = new Bridge({ path, onCommand: () => {}, onConnected: () => connectedCalls++, onState: () => {}, retryEveryMs: 50, giveUpAfterMs: 5000 })
+    const b = new Bridge({ path, onCommand: () => {}, onConnected: () => connectedCalls++, onState: () => {}, retryEveryMs: 50 })
     b.start()
     await until(() => connectedCalls === 1)
     s.srv.stop(true)

@@ -5,7 +5,7 @@ import { Hub } from './hub'
 import { SessionRegistry } from './registry'
 import { startSocketServer } from './socketServer'
 import { Summarizer } from './summarize'
-import { BotApi } from './telegram/api'
+import { BotApi, TelegramError } from './telegram/api'
 import { TelegramFront } from './telegram/front'
 import { pollUpdates } from './telegram/poller'
 import { createHandler } from './http/api'
@@ -14,13 +14,31 @@ import { codeFingerprint } from '../protocol/build'
 import { setMenuButton, tunnelCommand, watchTunnel } from './tunnel'
 const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`)
 
+/**
+ * Telegram can be unreachable (VPN down); the socket and Mini App must stay up meanwhile, so this retries in the
+ * background. A Telegram-side refusal (bad token) is not a network problem and stops the daemon.
+ */
+async function untilTelegram<T>(what: string, fn: () => Promise<T>, log: (m: string) => void): Promise<T> {
+  for (let wait = 3_000; ; wait = Math.min(wait * 2, 60_000)) {
+    try {
+      return await fn()
+    } catch (err) {
+      if (err instanceof TelegramError) throw err
+      log(`${what} failed (${err instanceof Error ? err.message : String(err)}); Telegram unreachable, retrying in ${wait / 1000}s`)
+      await Bun.sleep(wait)
+    }
+  }
+}
+
 async function main() {
   const config = loadConfig()
   const api = new BotApi({ token: config.botToken })
-  const me = await api.call<{ username: string }>('getMe')
-  await api.call('setMyCommands', {
-    scope: { type: 'chat', chat_id: config.allowedUserId },
-    commands: [{ command: 'sessions', description: 'List sessions' }],
+  const telegramReady = untilTelegram('getMe', () => api.call<{ username: string }>('getMe'), log).then(async me => {
+    await untilTelegram('setMyCommands', () => api.call('setMyCommands', {
+      scope: { type: 'chat', chat_id: config.allowedUserId },
+      commands: [{ command: 'sessions', description: 'List sessions' }],
+    }), log)
+    log(`telegram ready as @${me.username}`)
   })
 
   const registry = new SessionRegistry()
@@ -66,7 +84,7 @@ async function main() {
   process.on('SIGTERM', shutdown)
   process.on('SIGINT', shutdown)
 
-  log(`remote-omp daemon up as @${me.username}; socket ${socketPath(config.home)}`)
+  log(`remote-omp daemon up; socket ${socketPath(config.home)}`)
   const http = Bun.serve({
     hostname: '127.0.0.1',
     port: config.httpPort,
@@ -89,6 +107,10 @@ async function main() {
     log,
   })
   log(`tunnel command: ${tunnelCommand(config.httpPort, config.metricsPort)}`)
+  telegramReady.catch(err => {
+    console.error(err instanceof Error ? err.message : err)
+    process.exit(1)
+  })
   await pollUpdates(api, update => front.handleUpdate(update), stop.signal, log)
 }
 

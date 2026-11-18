@@ -18,7 +18,6 @@ const STATUS_KEY = 'remote-omp'
 const STATUS_TEXT: Record<BridgeState, string | undefined> = {
   connected: '📱 remote',
   retrying: '📱 remote (connecting…)',
-  failed: undefined,
   closed: undefined,
 }
 
@@ -139,14 +138,7 @@ function turnOn(c: CtxLike): string {
       ctl.resendPending()
       forwardPendingPlanReview(ctl, need().c)
     },
-    onState: state => {
-      c.ui.setStatus?.(STATUS_KEY, STATUS_TEXT[state])
-      if (state === 'failed') {
-        ctl.cancelPendingAsks()
-        c.ui.notify('remote-omp daemon not reachable; /remote is off', 'warning')
-        if (remote?.ctl === ctl) remote = null
-      }
-    },
+    onState: state => c.ui.setStatus?.(STATUS_KEY, STATUS_TEXT[state]),
   })
   remote = { ctl, bridge }
   bridge.start()
