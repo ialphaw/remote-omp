@@ -226,6 +226,13 @@ function buildSession() {
       e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`
     },
     onfocus: () => setTimeout(scrollToEnd, 50),
+    // Desktop (fine pointer): Enter sends, Shift+Enter is a new line. Phones keep Enter as a new line and use the send button.
+    onkeydown: e => {
+      if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return
+      if (!(window.matchMedia && window.matchMedia('(pointer: fine)').matches)) return
+      e.preventDefault()
+      sendPrompt()
+    },
   })
   input.value = state.composerDraft
   const sendButton = h('button', { class: 'send', 'aria-label': 'Send', onclick: () => sendPrompt() }, '↑')
@@ -427,6 +434,7 @@ function patchTool(i, id) {
 
 function patchChat(d) {
   const timeline = d.timeline || []
+  elements.chatEmpty.textContent = 'No messages yet. Send a prompt below.'
   const entries = timeline.map((item, index) => ({ item, id: itemId(item, index), signature: itemSignature(item) }))
   const ids = entries.map(entry => entry.id)
   const wanted = new Set(ids)

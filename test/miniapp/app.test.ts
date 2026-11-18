@@ -122,7 +122,7 @@ class FakeElement extends FakeNode {
 const appSource = readFileSync(new URL('../../src/miniapp/app.js', import.meta.url), 'utf8')
 const exposedSource = appSource.replace(/\nrefresh\(\)\s*$/, '\nglobalThis.__test = { open, refresh, state }; globalThis.__initialRefresh = refresh()')
 
-function harness(detail: Record<string, unknown>, routes: Record<string, unknown> = {}, search = '') {
+function harness(detail: Record<string, unknown>, routes: Record<string, unknown> = {}, search = '', o: { finePointer?: boolean } = {}) {
   const root = new FakeElement('div')
   const body = new FakeElement('body')
   const toast = new FakeElement('div')
@@ -160,7 +160,7 @@ function harness(detail: Record<string, unknown>, routes: Record<string, unknown
     BackButton: { show: () => {}, hide: () => {}, onClick: () => {} },
   }
   const context: Record<string, any> = {
-    window: { innerHeight: 844, visualViewport, Telegram: { WebApp: telegram } },
+    window: { innerHeight: 844, visualViewport, Telegram: { WebApp: telegram }, matchMedia: (q: string) => ({ matches: q === '(pointer: fine)' && Boolean(o.finePointer) }) },
     location: { search },
     document,
     Node: FakeNode,
@@ -334,6 +334,32 @@ describe('Mini App polling and composer', () => {
     expect(input.value).toBe('keep this draft')
     await h.app.refresh()
     expect(find(h.root, el => el.tagName === 'textarea' && el.parentNode?.className === 'composer')).toBe(input)
+  })
+
+  test('Enter sends on a desktop keyboard, Shift+Enter and phones keep a new line', async () => {
+    const press = async (finePointer: boolean, shiftKey: boolean) => {
+      const h = harness(baseDetail, {}, '', { finePointer })
+      await h.initialRefresh
+      await h.app.open('s1')
+      const input = find(h.root, el => el.tagName === 'textarea' && el.parentNode?.className === 'composer')!
+      input.value = 'hello'
+      fire(input, 'input')
+      let prevented = false
+      for (const fn of input.listeners.get('keydown') ?? []) fn({ key: 'Enter', shiftKey, currentTarget: input, target: input, preventDefault: () => { prevented = true } } as never)
+      await Promise.resolve()
+      return { prevented, sent: h.fetched.some(p => p.endsWith('/command')) }
+    }
+    expect(await press(true, false)).toEqual({ prevented: true, sent: true })
+    expect(await press(true, true)).toEqual({ prevented: false, sent: false })
+    expect(await press(false, false)).toEqual({ prevented: false, sent: false })
+  })
+
+  test('an empty session says so once loaded instead of "connecting"', async () => {
+    const h = harness(baseDetail)
+    await h.initialRefresh
+    await h.app.open('s1')
+    const empty = find(h.root, el => el.className.includes('chat-empty'))!
+    expect(empty.textContent).toBe('No messages yet. Send a prompt below.')
   })
 
   test('does not replace a touched ask form', async () => {

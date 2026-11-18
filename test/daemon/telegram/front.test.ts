@@ -110,7 +110,8 @@ describe('Telegram pager cards', () => {
     rec.stale = true
     await front.sessionConnected(rec)
     expect(lastCall().params).toMatchObject({
-      text: '⚠️ jange runs older remote-omp code — on the Mac: omp -r, then /remote on',
+      text: '⚠️ <b>jange</b> runs older remote-omp code. On the Mac: <code>omp -r</code>, then <code>/remote on</code>',
+      parse_mode: 'HTML',
       disable_notification: true,
     })
   })

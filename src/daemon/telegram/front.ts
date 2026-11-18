@@ -2,7 +2,7 @@ import { basename } from 'node:path'
 import type { SessionEvent } from '../../protocol/messages'
 import { statusOf, type PendingRequest, type SessionRecord, type SessionRegistry } from '../registry'
 import { TelegramError, type BotApi } from './api'
-import { errorCard, finishedCard, htmlToPlain, needsYouCard, needsYouText, redact, truncate } from './format'
+import { errorCard, escapeHtml, finishedCard, htmlToPlain, needsYouCard, needsYouText, redact, truncate } from './format'
 import type { InlineButton, InlineKeyboard, TgCallbackQuery, TgUpdate } from './types'
 
 const isParseError = (err: unknown) => err instanceof TelegramError && err.code === 400 && /can't parse entities/i.test(err.description)
@@ -58,8 +58,9 @@ export class TelegramFront implements FrontLike {
     const id = rec.info.sessionId
     await this.expirePendingCards(id)
     if (!rec.stale) return
-    const text = `⚠️ ${redact(rec.info.title)} runs older remote-omp code — on the Mac: omp -r, then /remote on`
-    await this.send(text, { notify: false, keyboard: [[this.openButton(id, 'Open')]] })
+    // <code> keeps Telegram from turning "/remote" into a tappable bot command.
+    const text = `⚠️ <b>${escapeHtml(redact(rec.info.title))}</b> runs older remote-omp code. On the Mac: <code>omp -r</code>, then <code>/remote on</code>`
+    await this.send(text, { html: true, notify: false, keyboard: [[this.openButton(id, 'Open')]] })
   }
 
   async sessionEvent(rec: SessionRecord, ev: SessionEvent): Promise<void> {
