@@ -368,6 +368,120 @@ button { cursor: pointer; }
   .dock { padding-top: 7px; }
 }
 
+/* ── Glass & waves theme ─────────────────────────────────────────────
+   A fixed animated scene sits behind #app; surfaces are translucent "glass".
+   Only fixed chrome (header, dock, sheet) uses backdrop blur: blurring every chat row is too slow on iPhone. */
+html, body { background: #e6f0fc; }
+#app { position: relative; z-index: 1; background: transparent; }
+.scene {
+  position: fixed;
+  z-index: 0;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: linear-gradient(180deg, #f0f6fe 0%, #e5f0fc 55%, #dceafb 100%);
+}
+.scene .sun {
+  position: absolute;
+  top: -60px;
+  right: -60px;
+  width: 240px;
+  height: 240px;
+  border-radius: 50%;
+  background: #bfdcf8;
+  filter: blur(40px);
+  opacity: .85;
+}
+.scene .wave {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 200%;
+  height: 34vh;
+  background-repeat: repeat-x;
+  background-size: 50% 100%;
+  will-change: transform;
+}
+.scene .w1 { opacity: .55; animation: wave 18s linear infinite; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 180' preserveAspectRatio='none'%3E%3Cpath d='M0 80C50 40 100 120 150 80S250 40 300 80V180H0Z' fill='%23a9cff5'/%3E%3C/svg%3E"); }
+.scene .w2 { bottom: -3vh; opacity: .5; animation: wave 11s linear infinite reverse; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 180' preserveAspectRatio='none'%3E%3Cpath d='M0 100C60 70 90 130 150 100S240 70 300 100V180H0Z' fill='%23c9bdf6'/%3E%3C/svg%3E"); }
+.scene .w3 { bottom: -7vh; opacity: .45; animation: wave 25s linear infinite; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 180' preserveAspectRatio='none'%3E%3Cpath d='M0 110C40 90 110 140 150 110S260 90 300 110V180H0Z' fill='%239fe3d0'/%3E%3C/svg%3E"); }
+@keyframes wave { to { transform: translateX(-50%); } }
+
+.top {
+  margin: 8px 10px 0;
+  border: 1px solid rgb(255 255 255 / .85);
+  border-radius: 18px;
+  background: rgb(255 255 255 / .6);
+  -webkit-backdrop-filter: blur(14px) saturate(1.2);
+  backdrop-filter: blur(14px) saturate(1.2);
+  box-shadow: 0 6px 20px rgb(40 80 130 / .10);
+}
+.back, .info { border-color: rgb(255 255 255 / .9); background: rgb(255 255 255 / .75); }
+.info.ring {
+  border: 0;
+  background: conic-gradient(var(--accent) 0 var(--pct), #d3e3f4 var(--pct) 100%);
+}
+.info.ring.full { background: conic-gradient(var(--amber) 0 var(--pct), #f1dfbd var(--pct) 100%); }
+.info.ring .ring-label {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: #f3f8fe;
+  color: #2f6fb0;
+  font-size: 9.5px;
+  font-weight: 700;
+}
+
+.sess-card, .bubble, .msg.agent, .msg.tool, .request, .error-banner, .stale-banner, .empty .cmd {
+  border: 1px solid rgb(255 255 255 / .85);
+  background: rgb(255 255 255 / .72);
+  box-shadow: 0 4px 16px rgb(40 80 130 / .08);
+}
+.sess-card { border-radius: 18px; }
+.sess-card:active { background: rgb(255 255 255 / .9); }
+.sess-card.need { border-color: #f2c071; box-shadow: 0 0 0 2px #f2c071, 0 8px 22px rgb(227 163 58 / .22); }
+.msg.agent { padding: 10px 13px; border-left: 3px solid var(--accent); border-radius: 16px; }
+.request { border: 1.5px solid #f2c071; border-radius: 16px; }
+.req-head { background: rgb(255 244 222 / .85); }
+
+/* Tool rows: coloured name tag per kind; consecutive rows join into one group. */
+.msg.tool { border-radius: 14px; color: #4b6480; }
+.msg.tool + .msg.tool { margin-top: -9px; border-top-color: rgb(211 227 244 / .7); border-top-left-radius: 0; border-top-right-radius: 0; }
+.msg.tool:has(+ .msg.tool) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.tool-name { padding: 1px 7px; border-radius: 9px; font: 600 11px/1.5 -apple-system, system-ui, sans-serif; }
+.tk-read .tool-name { background: #dbeaf8; color: #2b5d8f; }
+.tk-run .tool-name { background: #e7e0fb; color: #5b45a8; }
+.tk-write .tool-name { background: #d8f1e6; color: #2b7a57; }
+.tk-other .tool-name { background: #e8edf3; color: #4b6480; }
+.msg.tool.error .tool-name { background: #fbe1dd; color: var(--red); }
+.tool-details pre { background: rgb(255 255 255 / .85); }
+
+.msg.live { padding-left: 4px; color: #2f6fb0; font-size: 12.5px; }
+.think-dots { display: inline-flex; gap: 4px; }
+.think-dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); animation: dots 1.2s infinite; }
+.think-dots i:nth-child(2) { animation-delay: .2s; }
+.think-dots i:nth-child(3) { animation-delay: .4s; }
+@keyframes dots { 0%, 20%, 100% { opacity: .2; } 50% { opacity: 1; } }
+
+.dock { border-top: 0; background: transparent; }
+.chip { border-color: rgb(255 255 255 / .9); background: rgb(255 255 255 / .7); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+.chip.stop { border-color: #f0c9c3; }
+.composer {
+  border: 1px solid rgb(255 255 255 / .9);
+  background: rgb(255 255 255 / .7);
+  -webkit-backdrop-filter: blur(14px) saturate(1.2);
+  backdrop-filter: blur(14px) saturate(1.2);
+  box-shadow: 0 0 0 2px rgb(59 130 196 / .18), 0 8px 24px rgb(59 130 196 / .16);
+  transition: box-shadow 160ms ease;
+}
+.composer:focus-within { box-shadow: 0 0 0 2px rgb(59 130 196 / .45), 0 8px 26px rgb(59 130 196 / .26); }
+.sheet-panel { background: rgb(255 255 255 / .82); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); }
+#toast { background: rgb(255 255 255 / .9); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
+/* On narrow phones the session title wins; the model name shrinks first. */
+.session-top .meta { flex: 0 1 auto; min-width: 0; max-width: 34%; overflow: hidden; text-overflow: ellipsis; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }

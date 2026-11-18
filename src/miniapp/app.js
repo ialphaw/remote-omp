@@ -221,7 +221,7 @@ function buildSession() {
     h('button', { class: 'back', onclick: back, 'aria-label': 'Back to sessions' }, '‹'),
     h('div', { class: 'session-name' }, stateDot('idle'), h('span', { class: 'title' }, 'Connecting…'), h('span', { class: 'age' })),
     h('span', { class: 'meta' }),
-    h('button', { class: 'info', onclick: () => setSheet('info'), 'aria-label': 'Session info' }, 'ⓘ'))
+    h('button', { class: 'info', onclick: () => setSheet('info'), 'aria-label': 'Session info' }, h('span', { class: 'ring-label' }, 'ⓘ')))
   const scroller = h('main', { class: 'scroller session-scroller' },
     h('div', { class: 'error-slot' }),
     h('div', { class: 'stale-slot' }),
@@ -342,6 +342,15 @@ function updateHeader(d) {
   const age = sessionAge(d)
   const meta = shortModel(d.model)
   if (elements.meta.textContent !== meta) elements.meta.textContent = meta
+  // The info button doubles as a context ring: how full the model's context window is.
+  const pct = d.contextPercent == null ? null : Math.max(0, Math.min(100, Math.round(d.contextPercent)))
+  const ringLabel = pct == null ? 'ⓘ' : `${pct}%`
+  const label = elements.info.children[0]
+  if (label.textContent !== ringLabel) {
+    label.textContent = ringLabel
+    elements.info.className = pct == null ? 'info' : `info ring${pct >= 80 ? ' full' : ''}`
+    elements.info.style.setProperty('--pct', `${pct ?? 0}%`)
+  }
   const offline = status === 'offline'
   if (elements.input.disabled !== offline) elements.input.disabled = offline
   if (elements.send.disabled !== offline) elements.send.disabled = offline
@@ -416,6 +425,14 @@ function toolBody(i, id) {
   ]
 }
 
+/** Colour family for a tool row: reading/searching, running commands, changing files. */
+function toolKind(name) {
+  if (/^(read|glob|grep|find|ls|search|web_search|fetch|lsp)$/.test(name)) return 'read'
+  if (/^(bash|eval|exec|shell|python|task|browser)$/.test(name)) return 'run'
+  if (/^(edit|write|ast_edit|patch|apply_patch|notebook)$/.test(name)) return 'write'
+  return 'other'
+}
+
 function logLine(i, id) {
   if (i.kind === 'tool') {
     const flat = String(i.text || '').replace(/\s+/g, ' ').trim()
@@ -425,7 +442,7 @@ function logLine(i, id) {
     const key = toolKey(id)
     const isOpen = state.openTools.has(key)
     if (isOpen && i.hasBody) loadTool(i, id)
-    return h('div', { class: `msg tool${i.isError ? ' error' : ''}`, 'data-id': id },
+    return h('div', { class: `msg tool tk-${toolKind(name)}${i.isError ? ' error' : ''}`, 'data-id': id },
       h('details', {
         class: 'tool-details',
         open: isOpen,
@@ -534,13 +551,13 @@ function patchChat(d) {
     }
     if (liveText) {
       elements.liveNode = h('div', { class: 'msg live' },
-        h('span', { class: 'live-dot', 'aria-hidden': 'true' }),
-        liveText)
+        h('span', { class: 'think-dots', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')),
+        h('span', { class: 'live-text' }, liveText))
       elements.chat.append(elements.liveNode)
     }
     changed = true
   } else if (elements.liveNode && elements.liveNode.textContent !== liveText) {
-    elements.liveNode.textContent = liveText
+    elements.liveNode.children[1].textContent = liveText
     changed = true
   }
   return changed

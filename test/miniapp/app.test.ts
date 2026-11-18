@@ -257,6 +257,18 @@ describe('Mini App chat', () => {
     expect(all(h.root, el => el.className.split(' ').includes('chip')).map(el => el.dataset.k)).toEqual(['stop', 'model', 'compact', 'mode'])
   })
 
+  test('the info button shows how full the context is, amber from 80%', async () => {
+    const routes: Record<string, unknown> = { '/api/sessions/s1': { ...baseDetail, contextPercent: 41.6 } }
+    const h = harness(baseDetail, routes)
+    await h.initialRefresh
+    await h.app.open('s1')
+    const info = find(h.root, el => el.className.split(' ').includes('info'))!
+    expect([info.textContent, info.className, info.style.values.get('--pct')]).toEqual(['42%', 'info ring', '42%'])
+    routes['/api/sessions/s1'] = { ...baseDetail, contextPercent: 85, status: 'working' }
+    await h.app.refresh()
+    expect([info.textContent, info.className]).toEqual(['85%', 'info ring full'])
+  })
+
   test('renders tool arguments separately and loads images lazily', async () => {
     const detail = { ...baseDetail, timeline: [{ id: 7, at: 1, kind: 'tool', text: 'bash ls -la', hasBody: true }] }
     const item = '/api/sessions/s1/items/7'
