@@ -52,6 +52,58 @@ describe('SessionRegistry', () => {
     expect(r.settleRequest('s1', 'q1')?.requestId).toBe('q1')
     expect(r.settleRequest('s1', 'q1')).toBeUndefined()
   })
+  test('revision increases across connect, events, requests, disconnect, and reconnect', () => {
+    const r = new SessionRegistry()
+    const rec = r.connect(info)
+    expect(rec.rev).toBeGreaterThan(0)
+    let rev = rec.rev
+
+    r.applyEvent('s1', { kind: 'tool_start', toolCallId: 't', toolName: 'bash', summary: 'test', detail: 'test' })
+    expect(rec.rev).toBeGreaterThan(rev)
+    rev = rec.rev
+
+    r.addRequest('s1', 'q1', { kind: 'ask', html: '' })
+    expect(rec.rev).toBeGreaterThan(rev)
+    rev = rec.rev
+
+    r.settleRequest('s1', 'q1')
+    expect(rec.rev).toBeGreaterThan(rev)
+    rev = rec.rev
+
+    r.disconnect('s1')
+    expect(rec.rev).toBeGreaterThan(rev)
+    rev = rec.rev
+
+    r.connect(info)
+    expect(rec.rev).toBeGreaterThan(rev)
+  })
+
+  test('setSummary stores text and bumps revision', () => {
+    const r = new SessionRegistry()
+    const rec = r.connect(info)
+    expect(rec.lastSummary).toBe('')
+    const rev = rec.rev
+
+    r.setSummary('s1', 'A short summary')
+
+    expect(rec.lastSummary).toBe('A short summary')
+    expect(rec.rev).toBeGreaterThan(rev)
+  })
+
+  test('markViewed records the current time without bumping revision', () => {
+    let now = 1
+    const r = new SessionRegistry(() => now)
+    const rec = r.connect(info)
+    expect(rec.viewedAt).toBe(0)
+    const rev = rec.rev
+    now = 42
+
+    r.markViewed('s1')
+
+    expect(rec.viewedAt).toBe(42)
+    expect(rec.rev).toBe(rev)
+  })
+
 
   test('timeline is bounded', () => {
     const r = new SessionRegistry(() => 0, 3)

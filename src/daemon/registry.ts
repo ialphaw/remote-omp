@@ -52,6 +52,9 @@ export interface SessionRecord {
   currentTool: string | null
   runStartedAt: number | null
   lastActivity: number
+  rev: number
+  lastSummary: string
+  viewedAt: number
   timeline: TimelineItem[]
   /** Last assigned TimelineItem id. */
   seq: number
@@ -91,6 +94,7 @@ export class SessionRegistry {
       existing.approvals.clear()
       existing.subagents.clear()
       existing.lastActivity = this.now()
+      this.bump(existing)
       return existing
     }
     const rec: SessionRecord = {
@@ -112,9 +116,13 @@ export class SessionRegistry {
       requests: new Map(),
       approvals: new Map(),
       lastTurnText: '',
+      rev: 0,
+      lastSummary: '',
+      viewedAt: 0,
       stale: false,
     }
     this.sessions.set(info.sessionId, rec)
+    this.bump(rec)
     return rec
   }
 
@@ -127,6 +135,7 @@ export class SessionRegistry {
     rec.runStartedAt = null
     rec.requests.clear()
     rec.approvals.clear()
+    this.bump(rec)
     return rec
   }
 
@@ -136,6 +145,19 @@ export class SessionRegistry {
 
   list(): SessionRecord[] {
     return [...this.sessions.values()].sort((a, b) => b.lastActivity - a.lastActivity)
+  }
+
+  setSummary(sessionId: string, text: string): void {
+    const rec = this.sessions.get(sessionId)
+    if (!rec) return
+    rec.lastSummary = text
+    this.bump(rec)
+  }
+
+  markViewed(sessionId: string): void {
+    const rec = this.sessions.get(sessionId)
+    if (!rec) return
+    rec.viewedAt = this.now()
   }
 
   applyEvent(sessionId: string, ev: SessionEvent): SessionRecord | undefined {
@@ -221,6 +243,7 @@ export class SessionRegistry {
         break
       }
     }
+    this.bump(rec)
     return rec
   }
 
@@ -230,6 +253,7 @@ export class SessionRegistry {
     const req: PendingRequest = { requestId, payload, createdAt: this.now() }
     rec.requests.set(requestId, req)
     rec.lastActivity = req.createdAt
+    this.bump(rec)
     return req
   }
 
@@ -238,11 +262,16 @@ export class SessionRegistry {
     const req = rec?.requests.get(requestId)
     if (!rec || !req) return undefined
     rec.requests.delete(requestId)
+    this.bump(rec)
     return req
   }
 
   item(sessionId: string, id: number): TimelineItem | undefined {
     return this.sessions.get(sessionId)?.timeline.find(t => t.id === id)
+  }
+
+  private bump(rec: SessionRecord): void {
+    rec.rev++
   }
 
   private push(rec: SessionRecord, item: NewItem): void {

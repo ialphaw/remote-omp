@@ -30,3 +30,19 @@ test('refuses a world-readable .env', () => {
 test('requires token and user id', () => {
   expect(() => loadConfig({}, home('TELEGRAM_BOT_TOKEN=abc\n'))).toThrow('TELEGRAM_ALLOWED_USER_ID')
 })
+test('loads summary settings from the environment with defaults', () => {
+  const off = loadConfig({
+    TELEGRAM_BOT_TOKEN: 't',
+    TELEGRAM_ALLOWED_USER_ID: '1',
+    REMOTE_OMP_SUMMARY: 'off',
+  }, home('TELEGRAM_BOT_TOKEN=t\nTELEGRAM_ALLOWED_USER_ID=1\n'))
+  expect(off.summaryEnabled).toBe(false)
+  expect(off.summaryModel).toBe('haiku')
+
+  const customModel = loadConfig({
+    TELEGRAM_BOT_TOKEN: 't',
+    TELEGRAM_ALLOWED_USER_ID: '1',
+    REMOTE_OMP_SUMMARY_MODEL: 'sonnet',
+  }, home('TELEGRAM_BOT_TOKEN=t\nTELEGRAM_ALLOWED_USER_ID=1\n'))
+  expect(customModel.summaryModel).toBe('sonnet')
+})

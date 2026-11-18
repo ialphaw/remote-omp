@@ -9,6 +9,8 @@ export interface Config {
   httpPort: number
   metricsPort: number
   home: string
+  summaryModel: string
+  summaryEnabled: boolean
 }
 
 function parseEnvFile(file: string): Record<string, string> {
@@ -41,5 +43,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     httpPort: Number(get('HTTP_PORT') ?? 4122),
     metricsPort: Number(get('TUNNEL_METRICS_PORT') ?? 4123),
     home,
+    summaryModel: get('REMOTE_OMP_SUMMARY_MODEL') ?? 'haiku',
+    summaryEnabled: get('REMOTE_OMP_SUMMARY') !== 'off',
   }
 }
