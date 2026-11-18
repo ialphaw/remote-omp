@@ -5,6 +5,14 @@ import {
 } from '../../../src/daemon/telegram/format'
 
 describe('redact', () => {
+  test('stays fast on long identifier-like runs', () => {
+    for (const input of ['a'.repeat(20_000), 'token'.repeat(1_000), `${'x'.repeat(10_000)} DB_PASSWORD=hunter22`]) {
+      const t0 = performance.now()
+      redact(input)
+      expect(performance.now() - t0).toBeLessThan(50)
+    }
+    expect(redact(`${'x'.repeat(10_000)} DB_PASSWORD=hunter22`)).toEndWith('DB_PASSWORD=[redacted]')
+  })
   test('masks common secret shapes', () => {
     expect(redact('token 123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA end')).toBe('token [redacted] end')
     expect(redact('key sk-ant-api03-abcdefghijklmnopqrstu')).toBe('key [redacted]')

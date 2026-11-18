@@ -206,7 +206,7 @@ function preserveEditing() {
   const tag = String(active && active.tagName || '').toUpperCase()
   const focusedControl = app.contains(active) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)
   const askStillPending = state.askDraftRequestId && state.detail?.requests.some(r => r.requestId === state.askDraftRequestId)
-  return focusedControl || Boolean(state.composerDraft) || Boolean(askStillPending)
+  return focusedControl || Boolean(askStillPending)
 }
 
 

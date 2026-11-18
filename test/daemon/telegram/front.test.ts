@@ -277,6 +277,14 @@ describe('incoming updates', () => {
     await front.handleUpdate(msg('/sessions'))
     expect(lastText()).toContain('⚪ jange')
   })
+  test('/help and unknown commands in a topic reply with the help text', async () => {
+    const { front, registry } = setup()
+    await front.sessionConnected(registry.connect(info))
+    await front.handleUpdate(msg('/help', 77))
+    expect(lastText()).toContain('/stop')
+    await front.handleUpdate(msg('/nope', 77))
+    expect(lastText()).toContain('/stop')
+  })
   test('/sessions lists sessions inside a topic', async () => {
     const { front, registry } = setup()
     await front.sessionConnected(registry.connect(info))

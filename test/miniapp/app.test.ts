@@ -111,7 +111,7 @@ const baseDetail = {
 }
 
 describe('Mini App polling', () => {
-  test('preserves a focused or non-empty composer draft across refreshes', async () => {
+  test('keeps a focused draft in place and restores an unfocused draft after redraw', async () => {
     const h = harness(baseDetail)
     await h.initialRefresh
     await h.app.open('s1')
@@ -126,8 +126,9 @@ describe('Mini App polling', () => {
 
     h.document.activeElement = h.body
     await h.app.refresh()
-    expect(find(h.root, el => el.tagName === 'textarea' && el.parentNode?.className === 'composer')).toBe(input)
-    expect(input.value).toBe('keep this draft')
+    const redrawn = find(h.root, el => el.tagName === 'textarea' && el.parentNode?.className === 'composer')!
+    expect(redrawn).not.toBe(input)
+    expect(redrawn.value).toBe('keep this draft')
   })
 
   test('does not replace an ask form after it has been touched', async () => {

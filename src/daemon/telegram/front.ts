@@ -250,6 +250,8 @@ export class TelegramFront implements FrontLike {
         return void (await this.send(thread, this.sessionsSummary(), { notify: false }))
       case '/remote_off':
         return this.run(sessionId, thread, { kind: 'remote_off' }, '📴 remote off')
+      default:
+        return void (await this.send(thread, HELP, { notify: false }))
     }
   }
 
