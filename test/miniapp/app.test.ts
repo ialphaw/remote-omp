@@ -128,6 +128,7 @@ function harness(detail: Record<string, unknown>, routes: Record<string, unknown
   const toast = new FakeElement('div')
   const documentElement = new FakeElement('html')
   const fetched: string[] = []
+  const posted: { path: string; body: unknown }[] = []
   const viewportListeners = new Map<string, (() => void)[]>()
   let disabledVerticalSwipes = false
   const visualViewport = {
@@ -166,10 +167,11 @@ function harness(detail: Record<string, unknown>, routes: Record<string, unknown
     Node: FakeNode,
     URLSearchParams,
     CSS: { escape: (value: string) => value },
-    prompt: () => null,
+    prompt: () => { throw new Error('window.prompt must not be used inside Telegram') },
     confirm: () => false,
-    fetch: async (path: string) => {
+    fetch: async (path: string, init?: { method?: string; body?: string }) => {
       fetched.push(path)
+      if (init?.method === 'POST') posted.push({ path, body: JSON.parse(init.body ?? 'null') })
       const route = path in routes ? routes[path] : routes[path.split('?')[0]!]
       if (route instanceof Error) throw route
       return { ok: true, json: async () => route ?? (path === '/api/sessions' ? { sessions: [], target: null } : detail) }
@@ -183,7 +185,7 @@ function harness(detail: Record<string, unknown>, routes: Record<string, unknown
   }
   runInNewContext(exposedSource, context)
   return {
-    root, body, document, documentElement, viewportListeners, visualViewport, fetched, toast,
+    root, body, document, documentElement, viewportListeners, visualViewport, fetched, posted, toast,
     get disabledVerticalSwipes() { return disabledVerticalSwipes },
     get scroller() { return find(root, el => el.className.includes('scroller'))! },
     async settleTools() {
@@ -376,6 +378,24 @@ describe('Mini App polling and composer', () => {
     fire(find(h.root, el => el.className === 'send')!, 'click')
     for (let i = 0; i < 5; i++) await Promise.resolve()
     expect(h.toast.textContent).toBe('✗ cannot reach the Mac (connection lost?)')
+  })
+
+  test('Compact takes its focus from the message box instead of a browser dialog', async () => {
+    const h = harness(baseDetail)
+    await h.initialRefresh
+    await h.app.open('s1')
+    const chip = () => find(h.root, el => el.dataset.k === 'compact')!
+    fire(chip(), 'click')
+    const input = find(h.root, el => el.tagName === 'textarea' && el.parentNode?.className === 'composer')!
+    input.value = 'keep the API notes'
+    fire(input, 'input')
+    fire(chip(), 'click')
+    await Promise.resolve()
+    expect(h.posted.map(p => p.body)).toEqual([
+      { command: { kind: 'compact' } },
+      { command: { kind: 'compact', focus: 'keep the API notes' } },
+    ])
+    expect(input.value).toBe('')
   })
 
   test('does not replace a touched ask form', async () => {

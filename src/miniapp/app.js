@@ -307,6 +307,25 @@ function sendPrompt() {
   return command({ kind: 'prompt', text }, state.detail?.status === 'working' ? 'Steered' : 'Sent')
 }
 
+/**
+ * Controls that need text (compact focus, goal, loop prompt, plan feedback) take it from the message box:
+ * window.prompt() is unreliable inside Telegram's webviews.
+ */
+function takeComposerText() {
+  const text = elements.input ? elements.input.value.trim() : ''
+  if (text && elements.input) {
+    elements.input.value = ''
+    elements.input.style.height = 'auto'
+    state.composerDraft = ''
+  }
+  return text
+}
+
+function confirmAction(message) {
+  if (tg && tg.showConfirm) return new Promise(resolve => tg.showConfirm(message, ok => resolve(Boolean(ok))))
+  return Promise.resolve(confirm(message))
+}
+
 function sessionAge(d) {
   if (d.status === 'working') return d.runStartedAt ? elapsed(Date.now() - d.runStartedAt) : 'working'
   if (d.status === 'waiting') return 'needs you'
@@ -544,7 +563,7 @@ function requestNodes(d) {
             class: c.id === 'execute' ? 'action primary' : 'action',
             onclick: async () => {
               let feedback
-              if (c.id === 'refine') { feedback = prompt('Feedback for the plan'); if (!feedback) return }
+              if (c.id === 'refine') { feedback = takeComposerText(); if (!feedback) return toast('Type your feedback in the message box, then tap Refine') }
               await command({ kind: 'resolve_plan', requestId: r.requestId, choice: c.id, feedback }, 'Sent')
             },
           }, c.label)))))
@@ -616,8 +635,8 @@ function patchSession() {
 }
 
 function compact() {
-  const focus = prompt('Compact focus (optional)')
-  if (focus !== null) return command(focus ? { kind: 'compact', focus } : { kind: 'compact' }, 'Compacting')
+  const focus = takeComposerText()
+  return command(focus ? { kind: 'compact', focus } : { kind: 'compact' }, focus ? 'Compacting with your focus' : 'Compacting')
 }
 
 function setSheet(sheet) {
@@ -730,17 +749,17 @@ function commandContent(d) {
     h('h3', {}, 'Modes'),
     h('div', { class: 'control-row' },
       h('button', { class: planOn ? 'action selected' : 'action', onclick: () => command({ kind: 'mode', request: { mode: 'plan', action: planOn ? 'exit' : 'enter' } }, planOn ? 'Plan mode off' : 'Plan mode on') }, planOn ? 'Leave plan' : 'Plan'),
-      h('button', { class: 'action', onclick: () => { const objective = prompt('Goal objective'); if (objective) command({ kind: 'mode', request: { mode: 'goal', action: 'enter', objective } }, 'Goal set') } }, 'Set goal'),
+      h('button', { class: 'action', onclick: () => { const objective = takeComposerText(); if (!objective) return toast('Type the goal in the message box, then tap Set goal'); command({ kind: 'mode', request: { mode: 'goal', action: 'enter', objective } }, 'Goal set') } }, 'Set goal'),
       h('button', { class: 'action', onclick: () => command({ kind: 'mode', request: { mode: 'goal', action: 'pause' } }, 'Goal paused') }, 'Pause goal'),
       h('button', { class: 'action', onclick: () => command({ kind: 'mode', request: { mode: 'goal', action: 'drop' } }, 'Goal dropped') }, 'Drop goal'),
       loopOn
         ? h('button', { class: 'action selected', onclick: () => command({ kind: 'mode', request: { mode: 'loop', action: 'exit' } }, 'Loop stopped') }, 'Stop loop')
-        : h('button', { class: 'action', onclick: () => { const text = prompt('Loop prompt (optional)'); if (text !== null) command({ kind: 'mode', request: text ? { mode: 'loop', action: 'enter', prompt: text } : { mode: 'loop', action: 'enter' } }, 'Loop started') } }, 'Loop')),
+        : h('button', { class: 'action', onclick: () => { const text = takeComposerText(); command({ kind: 'mode', request: text ? { mode: 'loop', action: 'enter', prompt: text } : { mode: 'loop', action: 'enter' } }, 'Loop started') } }, 'Loop')),
     h('h3', {}, 'Session'),
     h('div', { class: 'control-row' },
       h('button', { class: 'action', onclick: compact }, 'Compact'),
       h('button', { class: 'action stop', onclick: () => command({ kind: 'abort' }, 'Stopped') }, 'Stop turn'),
-      h('button', { class: 'action stop', onclick: () => { if (confirm('Turn remote off for this session?')) command({ kind: 'remote_off' }, 'Remote off').then(back) } }, 'Remote off')),
+      h('button', { class: 'action stop', onclick: async () => { if (await confirmAction('Turn remote off for this session?')) command({ kind: 'remote_off' }, 'Remote off').then(back) } }, 'Remote off')),
   ]
 }
 
