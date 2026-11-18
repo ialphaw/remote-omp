@@ -28,6 +28,8 @@ export interface TimelineItem {
   detail?: string
   output?: string
   images?: ToolImage[]
+  /** Notices about a compaction: running, done, or failed (the Mini App shows them as a status badge). */
+  badge?: 'compacting' | 'compacted' | 'compaction-failed'
 }
 
 type NewItem = Omit<TimelineItem, 'id'>
@@ -225,18 +227,23 @@ export class SessionRegistry {
       case 'approval_resolved':
         rec.approvals.delete(ev.toolCallId)
         break
-      case 'compaction':
+      case 'compaction': {
         if (ev.phase === 'start') {
           rec.compacting = true
           rec.compactingSince = now
-          this.push(rec, { at: now, kind: 'notice', text: 'Compacting context…' })
+          this.push(rec, { at: now, kind: 'notice', text: 'Compaction started', badge: 'compacting' })
           break
         }
         rec.lastCompactionMs = rec.compactingSince === null ? 0 : now - rec.compactingSince
         rec.compacting = false
         rec.compactingSince = null
-        this.push(rec, { at: now, kind: 'notice', text: compactionResult(ev, rec.lastCompactionMs), isError: Boolean(ev.error) })
+        // One line per compaction: the "started" line turns into the result instead of a second line below it.
+        const done = { text: compactionResult(ev, rec.lastCompactionMs), isError: Boolean(ev.error), badge: ev.error ? 'compaction-failed' as const : 'compacted' as const }
+        const line = [...rec.timeline].reverse().find(t => t.badge === 'compacting')
+        if (line) Object.assign(line, done)
+        else this.push(rec, { at: now, kind: 'notice', ...done })
         break
+      }
       case 'turn_done':
         rec.running = false
         rec.runStartedAt = null

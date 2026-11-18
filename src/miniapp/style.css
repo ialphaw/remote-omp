@@ -482,6 +482,29 @@ html, body { background: #e6f0fc; }
 /* On narrow phones the session title wins; the model name shrinks first. */
 .session-top .meta { flex: 0 1 auto; min-width: 0; max-width: 34%; overflow: hidden; text-overflow: ellipsis; }
 
+/* Compaction status: a centred pill that turns from "started" into done (green) or failed (red). */
+.msg.badge-line { display: flex; justify-content: center; }
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  padding: 6px 13px;
+  border: 1px solid rgb(255 255 255 / .9);
+  border-radius: 999px;
+  background: rgb(255 255 255 / .75);
+  box-shadow: 0 4px 14px rgb(40 80 130 / .10);
+  color: #2f6fb0;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.badge b { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; font-size: 11px; }
+.compacting .badge b { background: #dbeaf8; }
+.compacted .badge { border-color: #bfe3cd; background: rgb(236 248 241 / .9); color: #2b7a57; }
+.compacted .badge b { background: #6fae7c; color: #fff; }
+.compaction-failed .badge { border-color: #f0c9c3; background: rgb(253 240 238 / .92); color: var(--red); }
+.compaction-failed .badge b { background: var(--red); color: #fff; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }

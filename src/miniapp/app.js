@@ -397,7 +397,7 @@ function updateStale(d) {
 function itemId(i, index) {
   return String(i.id ?? `${i.at ?? 0}:${i.kind}:${index}`)
 }
-const itemSignature = i => JSON.stringify([i.text || '', Boolean(i.isError), Boolean(i.hasBody)])
+const itemSignature = i => JSON.stringify([i.text || '', Boolean(i.isError), Boolean(i.hasBody), i.badge || ''])
 const toolKey = id => `${state.sessionId}:${id}`
 
 async function loadTool(i, id) {
@@ -465,6 +465,10 @@ function logLine(i, id) {
         ...(isOpen ? toolBody(i, id) : [])))
   }
   if (i.kind === 'user') return h('div', { class: 'msg user', 'data-id': id }, h('div', { class: 'bubble' }, i.text))
+  if (i.kind === 'notice' && i.badge) {
+    const icon = i.badge === 'compacted' ? '✓' : i.badge === 'compaction-failed' ? '✗' : '🗜'
+    return h('div', { class: `msg badge-line ${i.badge}`, 'data-id': id }, h('span', { class: 'badge' }, h('b', { 'aria-hidden': 'true' }, icon), i.text))
+  }
   if (i.kind === 'notice') return h('div', { class: `msg note${i.isError ? ' error' : ''}`, 'data-id': id }, i.text)
   return h('div', { class: `msg agent${i.isError ? ' error' : ''}`, 'data-id': id }, h('div', { class: 'md' }, ...md(i.text)))
 }

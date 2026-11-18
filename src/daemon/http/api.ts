@@ -71,7 +71,7 @@ async function detail(r: SessionRecord) {
     ...summary(r),
     rev: r.rev,
     // Tool bodies stay out of the 2.5 s poll; the Mini App fetches one when you expand it.
-    timeline: r.timeline.map(t => ({ id: t.id, at: t.at, kind: t.kind, text: redact(t.text), isError: t.isError, hasBody: Boolean(t.detail || t.output || t.images?.length) })),
+    timeline: r.timeline.map(t => ({ id: t.id, at: t.at, kind: t.kind, text: redact(t.text), isError: t.isError, badge: t.badge, hasBody: Boolean(t.detail || t.output || t.images?.length) })),
     todos: r.todos,
     approvals: [...r.approvals.entries()].map(([toolCallId, toolName]) => ({ toolCallId, toolName })),
     requests,

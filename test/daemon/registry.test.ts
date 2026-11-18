@@ -24,7 +24,6 @@ describe('SessionRegistry', () => {
     let now = 1_000
     const r = new SessionRegistry(() => now)
     const rec = r.connect(info)
-    const texts = () => rec.timeline.map(t => t.text)
     r.applyEvent('s1', { kind: 'compaction', phase: 'start' })
     expect([rec.compacting, rec.compactingSince, statusOf(rec)]).toEqual([true, 1_000, 'working'])
     now = 1_000 + 16 * 60_000 + 18_000
@@ -35,10 +34,11 @@ describe('SessionRegistry', () => {
     r.applyEvent('s1', { kind: 'compaction', phase: 'end', tokensBefore: 40_000, tokensAfter: 39_500 })
     r.applyEvent('s1', { kind: 'compaction', phase: 'start' })
     r.applyEvent('s1', { kind: 'compaction', phase: 'end', error: 'Already compacted' })
-    expect(texts().filter(t => t !== 'Compacting context…')).toEqual([
-      'Compaction done · 16m18s · 188K → 41K',
-      'Compaction done · 4s · context unchanged (40K)',
-      'Compaction failed: Already compacted',
+    // One line per compaction: "started" turns into the outcome in place.
+    expect(rec.timeline.map(t => [t.text, t.badge])).toEqual([
+      ['Compaction done · 16m18s · 188K → 41K', 'compacted'],
+      ['Compaction done · 4s · context unchanged (40K)', 'compacted'],
+      ['Compaction failed: Already compacted', 'compaction-failed'],
     ])
     expect(rec.timeline.at(-1)?.isError).toBe(true)
   })
