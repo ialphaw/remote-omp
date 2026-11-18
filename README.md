@@ -1,14 +1,18 @@
 # remote-omp
 
-Control live OMP TUI sessions from Telegram: one topic per session in your bot DM, plus a Mini App.
+Control live OMP TUI sessions from your phone: Telegram pings you with short cards, the Mini App is where you chat.
 
 ## Setup
 
-1. @BotFather: `/newbot`, then Bot Settings → Threaded Mode → on.
+1. @BotFather: `/newbot`. Leave Threaded Mode **off** (all cards go to one plain chat).
 2. `~/.omp/remote/.env` (`chmod 600`):
    ```
    TELEGRAM_BOT_TOKEN=...
    TELEGRAM_ALLOWED_USER_ID=...   # your numeric Telegram id
+   # optional
+   REMOTE_OMP_SUMMARY_MODEL=haiku # model for one-line turn summaries
+   REMOTE_OMP_SUMMARY=off         # use the reply's first sentence instead
+   OMP_BIN=/opt/homebrew/bin/omp  # if launchd cannot find omp
    ```
 3. `bun install && ./scripts/install-extension.sh && ./scripts/install-daemon.sh`
 4. Mini App tunnel (keep running):
@@ -20,12 +24,14 @@ Control live OMP TUI sessions from Telegram: one topic per session in your bot D
 ## Use
 
 - In an OMP session: `/remote on` (`off`, `status`).
-- In the session's topic: reply to prompt or steer; `/stop`, `/compact [focus]`, `/model [name]`, `/think [level]`,
-  `/plan [on|off]`, `/goal <objective>|pause|resume|drop`, `/loop [prompt]|off`, `/status`, `/sessions`, `/remote_off`, `/help`.
-- Notifications: turn done, the agent asking you, plan reviews, errors, and tool approvals waiting on the Mac.
-- The agent's `ask` questions can be answered from the phone (buttons, free-text reply, or the Mini App).
+- Telegram sends only cards, each with an **Open** button into that session:
+  ✅ finished (time, cost, one-line summary; silent if you viewed the session in the last minute),
+  🟡 needs you (a question, a plan review, or an approval waiting on the Mac), 🔴 error.
+  `/sessions` (or any message) lists sessions with Open buttons.
+- The Mini App (menu button, or Open): session list with "needs you" first; chat with prompts/steering,
+  answers to the agent's questions and plan reviews, tool calls with output and images, Stop/Model/Compact/Mode, and an info sheet (todos, subagents, cost).
 - Tool approvals are answered on the Mac only (OMP 18.22 has no extension API to answer them); the phone can Stop.
-- The Mini App (menu button **OMP**): session list, transcript, todos, subagents, model/thinking/mode controls.
+- Summaries: the last reply (secrets redacted, ≤6,000 chars) is sent through `omp -p --model haiku`, i.e. to the provider OMP already uses; on failure or after 20 s the first sentence is used.
 
 ## Operations
 
