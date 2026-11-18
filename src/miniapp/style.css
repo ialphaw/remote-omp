@@ -88,7 +88,7 @@ button { background: none; border: 0; padding: 0; cursor: pointer; }
 
 /* ── transcript, shell log ──────────────────────────────────────── */
 .log { padding: 12px var(--pad) 150px; }
-.line { margin: 0; white-space: pre-wrap; word-break: break-word; max-width: 72ch; }
+.line { margin: 0; white-space: pre-wrap; word-break: break-word; }
 .line .pfx { display: inline-block; width: 2ch; }
 /* Your input: a band that opens each turn. */
 .line.user {
