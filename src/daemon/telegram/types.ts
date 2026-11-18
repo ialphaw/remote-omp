@@ -11,7 +11,6 @@ export interface TgChat {
 
 export interface TgMessage {
   message_id: number
-  message_thread_id?: number
   from?: TgUser
   chat: TgChat
   text?: string
@@ -32,7 +31,8 @@ export interface TgUpdate {
 
 export interface InlineButton {
   text: string
-  callback_data: string
+  callback_data?: string
+  web_app?: { url: string }
 }
 
 export type InlineKeyboard = InlineButton[][]

@@ -1,4 +1,7 @@
 import { describe, expect, test } from 'bun:test'
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { firstSentence, Summarizer } from '../../src/daemon/summarize'
 
 describe('summarizer', () => {
@@ -40,3 +43,16 @@ describe('summarizer', () => {
     expect(firstSentence('')).toBe('')
   })
 })
+test('default runner executes the configured omp binary', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'romp-omp-bin-'))
+  const bin = join(dir, 'omp')
+  writeFileSync(bin, '#!/bin/sh\nprintf "%s\\n" "Custom runner summary"\n')
+  chmodSync(bin, 0o700)
+  try {
+    const s = new Summarizer({ model: 'haiku', enabled: true, bin })
+    expect(await s.summarize('Task completed.')).toBe('Custom runner summary')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+

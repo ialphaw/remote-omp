@@ -12,8 +12,8 @@ export function firstSentence(text: string, max = OUT_MAX): string {
   return (m ? m[0] : plain).slice(0, max)
 }
 
-const ompRunner: Runner = async (args, timeoutMs) => {
-  const proc = Bun.spawn(['omp', ...args], { stdout: 'pipe', stderr: 'ignore', stdin: 'ignore' })
+const ompRunner = async (bin: string, args: string[], timeoutMs: number): Promise<string> => {
+  const proc = Bun.spawn([bin, ...args], { stdout: 'pipe', stderr: 'ignore', stdin: 'ignore' })
   const timer = setTimeout(() => proc.kill(), timeoutMs)
   try {
     const out = await new Response(proc.stdout).text()
@@ -31,6 +31,7 @@ export class Summarizer {
   constructor(private readonly o: {
     model: string
     enabled: boolean
+    bin?: string
     run?: Runner
     maxConcurrent?: number
     timeoutMs?: number
@@ -45,7 +46,10 @@ export class Summarizer {
     await this.acquire()
     try {
       const args = ['-p', '--no-session', '--no-extensions', '--no-skills', '--no-tools', '--no-lsp', '--model', this.o.model, PROMPT + safe.slice(-INPUT_MAX)]
-      const out = await (this.o.run ?? ompRunner)(args, this.o.timeoutMs ?? 20_000)
+      const timeoutMs = this.o.timeoutMs ?? 20_000
+      const out = this.o.run
+        ? await this.o.run(args, timeoutMs)
+        : await ompRunner(this.o.bin ?? 'omp', args, timeoutMs)
       const line = out.split('\n').map(l => l.trim()).filter(Boolean).at(-1)
       return line ? redact(line).slice(0, OUT_MAX) : fallback
     } catch (err) {

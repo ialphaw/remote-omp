@@ -2,7 +2,7 @@ import { basename, join } from 'node:path'
 import { formatAskAnswer, parseAskForm, type AskValues } from '../../protocol/askForm'
 import { COMMAND_KINDS, type Ack, type Command } from '../../protocol/messages'
 import { statusOf, type SessionRecord, type SessionRegistry } from '../registry'
-import { redact } from '../telegram/format'
+import { needsYouText, redact } from '../telegram/format'
 import { validateInitData } from './initData'
 
 export interface ApiDeps {
@@ -52,6 +52,8 @@ function summary(r: SessionRecord) {
     currentTool: r.currentTool ? redact(r.currentTool) : null,
     runStartedAt: r.runStartedAt,
     stale: r.stale,
+    lastSummary: r.lastSummary,
+    needsYou: needsYouText(r),
   }
 }
 
@@ -65,6 +67,7 @@ async function detail(r: SessionRecord) {
   )
   return {
     ...summary(r),
+    rev: r.rev,
     // Tool bodies stay out of the 2.5 s poll; the Mini App fetches one when you expand it.
     timeline: r.timeline.map(t => ({ id: t.id, at: t.at, kind: t.kind, text: redact(t.text), isError: t.isError, hasBody: Boolean(t.detail || t.output || t.images?.length) })),
     todos: r.todos,
@@ -95,8 +98,13 @@ export function createHandler(deps: ApiDeps): (req: Request) => Promise<Response
     const sessionId = decodeURIComponent(m[1]!)
     const rec = deps.registry.get(sessionId)
     if (!rec) return json({ error: 'unknown session' }, 404)
-
-    if (req.method === 'GET' && !m[2]) return json(await detail(rec))
+    if (req.method === 'GET' && !m[2]) {
+      deps.registry.markViewed(sessionId)
+      if (url.searchParams.has('since') && Number(url.searchParams.get('since')) === rec.rev) {
+        return json({ unchanged: true, rev: rec.rev })
+      }
+      return json(await detail(rec))
+    }
     if (req.method === 'GET' && m[2] === 'items' && m[3]) {
       const item = deps.registry.item(sessionId, Number(m[3]))
       if (!item) return json({ error: 'unknown item' }, 404)

@@ -1,12 +1,36 @@
 'use strict'
+
 const tg = window.Telegram && window.Telegram.WebApp
-if (tg) { tg.ready(); tg.expand(); tg.setHeaderColor?.('#1d2027'); tg.setBackgroundColor?.('#16181d') }
+if (tg) {
+  tg.ready()
+  tg.expand()
+  tg.disableVerticalSwipes?.()
+  tg.setHeaderColor?.('#eaf3fc')
+  tg.setBackgroundColor?.('#eaf3fc')
+  tg.setBottomBarColor?.('#eaf3fc')
+}
 const initData = (tg && tg.initData) || ''
 const THINKING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh']
-const GLYPH = { working: '●', idle: '○', waiting: '?', offline: '×' }
 const STATE_TEXT = { idle: 'idle', waiting: 'needs you', offline: 'offline' }
 
-const state = { view: 'list', sessionId: null, tab: 'chat', sessions: [], detail: null, sheet: false, models: null, error: null, targetApplied: false, openSub: null, composerDraft: '', askDraftRequestId: null, openTools: new Set(), toolBodies: new Map(), toolLoading: new Set(), stickToEnd: false }
+const state = {
+  view: 'list', sessionId: null, sessions: [], detail: null, sheet: null, models: null,
+  modelLoading: false, error: null, targetApplied: false, openSub: null,
+  composerDraft: '', askDraftRequestId: null, openTools: new Set(), toolBodies: new Map(),
+  toolLoading: new Set(), stickToEnd: false, rev: null,
+  homeCards: new Map(), chatNodes: new Map(), chatSignatures: new Map(), chatOrder: [],
+  liveSignature: '', requestSignature: null, sheetSignature: null,
+}
+const elements = {}
+
+function setVh() {
+  const height = window.visualViewport?.height ?? tg?.viewportHeight ?? window.innerHeight
+  document.documentElement.style.setProperty('--vh', `${height}px`)
+}
+setVh()
+window.visualViewport?.addEventListener('resize', setVh)
+window.visualViewport?.addEventListener('scroll', setVh)
+tg?.onEvent?.('viewportChanged', setVh)
 
 function h(tag, attrs, ...children) {
   const el = document.createElement(tag)
@@ -43,54 +67,462 @@ async function command(cmd, okText) {
   try {
     const ack = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/command`, { command: cmd })
     toast(ack.ok ? (okText || '✓') : `✗ ${ack.error || 'failed'}`)
-    if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred(ack.ok ? 'success' : 'error')
+    if (tg?.HapticFeedback) tg.HapticFeedback.notificationOccurred(ack.ok ? 'success' : 'error')
     await refresh()
     return ack
   } catch (e) { toast(`✗ ${e.message}`) }
 }
 
 const fmtCost = usd => `$${(usd || 0).toFixed(2)}`
-const ago = ms => { const s = Math.round((Date.now() - ms) / 1000); return s < 60 ? `${s}s` : s < 3600 ? `${Math.round(s / 60)}m` : `${Math.round(s / 3600)}h` }
-const elapsed = ms => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s` }
+const ago = ms => {
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000))
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.round(s / 60)}m` : `${Math.round(s / 3600)}h`
+}
+const elapsed = ms => {
+  const s = Math.max(0, Math.round(ms / 1000))
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s`
+}
 const shortModel = m => String(m || '').split('/').pop()
-const meter = pct => { const n = Math.round(Math.min(100, Math.max(0, pct)) / 5); return `${'█'.repeat(n)}${'░'.repeat(20 - n)}` }
+const meter = pct => {
+  const n = Math.round(Math.min(100, Math.max(0, pct)) / 5)
+  return `${'█'.repeat(n)}${'░'.repeat(20 - n)}`
+}
 const tilde = p => String(p || '').replace(/^\/Users\/[^/]+/, '~')
-const openPalette = () => { state.sheet = true; render() }
+const openPalette = () => setSheet('commands')
 
-function stateCell(d) {
-  if (d.status === 'working') return h('span', { class: 'state st-working' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), d.runStartedAt ? elapsed(Date.now() - d.runStartedAt) : 'working')
-  return h('span', { class: `state st-${d.status}` }, `${GLYPH[d.status] || ''} ${STATE_TEXT[d.status] || d.status}`)
+function statusLabel(s) {
+  if (s.needsYou) return 'now'
+  if (s.status === 'working') return s.runStartedAt ? `working ${elapsed(Date.now() - s.runStartedAt)}` : 'working'
+  if (s.status === 'offline') return 'offline'
+  if (s.status === 'idle' && s.lastActivity) return `idle ${ago(s.lastActivity)}`
+  return STATE_TEXT[s.status] || s.status || ''
 }
 
-function viewList() {
-  const n = state.sessions.length
-  const rows = state.sessions.map(s => h('button', { class: `ls-row st-${s.status}`, onclick: () => open(s.sessionId) },
-    h('span', { class: 'glyph' }, GLYPH[s.status] || ''),
-    h('span', {},
-      h('span', { class: 'ls-name' }, s.title),
-      s.currentTool ? h('span', { class: 'ls-sub cyan' }, `$ ${s.currentTool}`) : h('span', { class: 'ls-sub' }, tilde(s.cwd) || s.project)),
-    h('span', { class: 'ls-meta' }, h('span', {}, shortModel(s.model)), h('span', {}, `${fmtCost(s.costUsd)}  ${ago(s.lastActivity)}`))))
+function homeSubtitle(s) {
+  if (s.needsYou) return `Needs you · ${s.needsYou}`
+  if (s.currentTool) return `$ ${s.currentTool}`
+  return s.lastSummary || tilde(s.cwd) || s.project || 'No recent activity'
+}
+
+function sessionOrder(a, b) {
+  const rank = s => s.needsYou ? 0 : s.status === 'working' ? 1 : s.status === 'idle' ? 2 : s.status === 'offline' ? 3 : 4
+  return rank(a) - rank(b) || (b.lastActivity || 0) - (a.lastActivity || 0)
+}
+
+function cardSignature(s) {
+  return JSON.stringify([s.title, s.status, s.needsYou, s.currentTool, s.lastSummary, s.cwd, s.project])
+}
+
+function homeCard(s) {
+  const node = h('button', {
+    class: `sess-card${s.needsYou ? ' need' : ''}`,
+    'data-id': s.sessionId,
+    onclick: () => open(s.sessionId),
+  },
+    h('span', { class: 'sess-heading' },
+      h('span', { class: `dot st-${s.status}`, 'aria-hidden': 'true' }),
+      h('span', { class: 'name' }, s.title),
+      h('span', { class: 'age' }, statusLabel(s))),
+    h('span', { class: 'sub' }, homeSubtitle(s)))
+  return { node, signature: cardSignature(s) }
+}
+
+function buildList() {
+  const app = document.getElementById('app')
+  const header = h('header', { class: 'top' },
+    h('div', { class: 'brand' }, 'Sessions'),
+    h('span', { class: 'meta' }))
+  const scroller = h('main', { class: 'scroller home-scroller' },
+    h('div', { class: 'error-slot' }),
+    h('div', { class: 'session-list' }))
+  app.replaceChildren(header, scroller)
+  elements.view = 'list'
+  elements.header = header
+  elements.title = header.children[0]
+  elements.meta = header.children[1]
+  elements.scroller = scroller
+  elements.error = scroller.children[0]
+  elements.list = scroller.children[1]
+  elements.homeError = ''
+  elements.homeEmpty = null
+  state.homeCards = new Map()
+  patchHome()
+}
+
+function patchHome() {
+  const sessions = [...(state.sessions || [])].sort(sessionOrder)
+  const live = sessions.filter(s => s.status !== 'offline').length
+  elements.meta.textContent = `${live} ${live === 1 ? 'session' : 'sessions'}`
+  updateError()
+  if (sessions.length === 0) {
+    if (!elements.homeEmpty) {
+      elements.homeEmpty = h('div', { class: 'empty' },
+        h('p', {}, 'Nothing is shared yet.'),
+        h('p', { class: 'cmd' }, h('span', { class: 'accent' }, '❯ '), '/remote on'),
+        h('p', { class: 'muted' }, 'Run it in an OMP session on your Mac and it shows up here.'))
+      elements.list.replaceChildren(elements.homeEmpty)
+    }
+    state.homeCards.clear()
+    return
+  }
+  if (elements.homeEmpty) {
+    elements.homeEmpty.remove()
+    elements.homeEmpty = null
+  }
+  const wanted = new Set(sessions.map(s => String(s.sessionId)))
+  for (const [id, entry] of state.homeCards) {
+    if (!wanted.has(id)) {
+      entry.node.remove()
+      state.homeCards.delete(id)
+    }
+  }
+  const ordered = sessions.map(s => {
+    const id = String(s.sessionId)
+    let entry = state.homeCards.get(id)
+    const signature = cardSignature(s)
+    if (!entry || entry.signature !== signature) {
+      const next = homeCard(s)
+      if (entry) entry.node.replaceWith(next.node)
+      entry = next
+      state.homeCards.set(id, entry)
+    } else {
+      const age = entry.node.children[0].children[2]
+      const text = statusLabel(s)
+      if (age.textContent !== text) age.textContent = text
+    }
+    return entry.node
+  })
+  for (let i = 0; i < ordered.length; i++) {
+    const current = elements.list.children[i] || null
+    if (current !== ordered[i]) elements.list.insertBefore(ordered[i], current)
+  }
+  if (elements.list.children.length > ordered.length) {
+    for (const node of Array.from(elements.list.children).slice(ordered.length)) node.remove()
+  }
+}
+
+function stateDot(status) {
+  return h('span', { class: `dot st-${status}`, 'aria-hidden': 'true' })
+}
+
+function buildSession() {
+  const app = document.getElementById('app')
+  const header = h('header', { class: 'top session-top' },
+    h('button', { class: 'back', onclick: back, 'aria-label': 'Back to sessions' }, '‹'),
+    h('div', { class: 'session-name' }, stateDot('idle'), h('span', { class: 'title' }, 'Connecting…'), h('span', { class: 'age' })),
+    h('span', { class: 'meta' }),
+    h('button', { class: 'info', onclick: () => setSheet('info'), 'aria-label': 'Session info' }, 'ⓘ'))
+  const scroller = h('main', { class: 'scroller session-scroller' },
+    h('div', { class: 'error-slot' }),
+    h('div', { class: 'stale-slot' }),
+    h('div', { class: 'chat' }, h('div', { class: 'msg note chat-empty' }, 'Connecting to this session…')),
+    h('div', { class: 'req-card', hidden: true }))
+  const chips = h('nav', { class: 'chips', 'aria-label': 'Session controls' })
+  const input = h('textarea', {
+    rows: 1, 'aria-label': 'Prompt', placeholder: 'Message…',
+    oninput: e => {
+      state.composerDraft = e.target.value
+      e.target.style.height = 'auto'
+      e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`
+    },
+    onfocus: () => setTimeout(scrollToEnd, 50),
+  })
+  input.value = state.composerDraft
+  const sendButton = h('button', { class: 'send', 'aria-label': 'Send', onclick: () => sendPrompt() }, '↑')
+  const dock = h('footer', { class: 'dock' },
+    chips,
+    h('div', { class: 'composer' }, input, sendButton))
+  app.replaceChildren(header, scroller, dock)
+  elements.view = 'session'
+  elements.header = header
+  elements.back = header.children[0]
+  elements.sessionName = header.children[1]
+  elements.dot = elements.sessionName.children[0]
+  elements.title = elements.sessionName.children[1]
+  elements.sessionAge = elements.sessionName.children[2]
+  elements.meta = header.children[2]
+  elements.info = header.children[3]
+  elements.scroller = scroller
+  elements.error = scroller.children[0]
+  elements.stale = scroller.children[1]
+  elements.chat = scroller.children[2]
+  elements.chatEmpty = elements.chat.children[0]
+  elements.requests = scroller.children[3]
+  elements.chips = chips
+  elements.dock = dock
+  elements.input = input
+  elements.send = sendButton
+  elements.errorSignature = ''
+  elements.staleNode = null
+  elements.staleSignature = null
+  elements.chipsSignature = null
+  elements.liveNode = null
+  elements.liveSignature = ''
+  state.chatNodes = new Map()
+  state.chatSignatures = new Map()
+  state.chatOrder = []
+  state.liveSignature = ''
+  state.requestSignature = null
+  state.staleSignature = null
+  patchSession()
+}
+
+function nearEnd() {
+  const scroller = elements.scroller
+  const height = scroller.clientHeight || window.innerHeight
+  return scroller.scrollHeight - (scroller.scrollTop + height) < 80
+}
+
+function scrollToEnd() {
+  if (!elements.scroller) return
+  const bottom = elements.scroller.scrollHeight
+  elements.scroller.scrollTop = bottom
+  elements.scroller.scrollTo?.(0, bottom)
+  state.stickToEnd = false
+}
+
+function sendPrompt() {
+  const text = elements.input.value.trim()
+  if (!text || elements.input.disabled) return
+  elements.input.value = ''
+  elements.input.style.height = 'auto'
+  state.composerDraft = ''
+  return command({ kind: 'prompt', text }, state.detail?.status === 'working' ? 'Steered' : 'Sent')
+}
+
+function sessionAge(d) {
+  if (d.status === 'working') return d.runStartedAt ? elapsed(Date.now() - d.runStartedAt) : 'working'
+  if (d.status === 'waiting') return 'needs you'
+  if (d.status === 'offline') return 'offline'
+  return d.lastActivity ? `${ago(d.lastActivity)} ago` : ''
+}
+
+function updateHeader(d) {
+  if (!d) return
+  if (elements.title.textContent !== d.title) elements.title.textContent = d.title
+  const status = d.status || 'idle'
+  const dotClass = `dot st-${status}`
+  if (elements.dot.className !== dotClass) elements.dot.className = dotClass
+  const age = sessionAge(d)
+  const meta = shortModel(d.model)
+  if (elements.meta.textContent !== meta) elements.meta.textContent = meta
+  const offline = status === 'offline'
+  if (elements.input.disabled !== offline) elements.input.disabled = offline
+  if (elements.send.disabled !== offline) elements.send.disabled = offline
+  const placeholder = offline ? 'Session offline' : status === 'working' ? 'Steer the running turn' : 'Message…'
+  if (elements.input.placeholder !== placeholder) elements.input.setAttribute('placeholder', placeholder)
+  const chipsSignature = `${status}:${offline}`
+  if (elements.chipsSignature !== chipsSignature) {
+    elements.chipsSignature = chipsSignature
+    const chips = []
+    if (status === 'working') chips.push(h('button', { class: 'chip stop', 'data-k': 'stop', onclick: () => command({ kind: 'abort' }, 'Stopped') }, 'Stop'))
+    chips.push(
+      h('button', { class: 'chip', 'data-k': 'model', onclick: openPalette }, 'Model'),
+      h('button', { class: 'chip', 'data-k': 'compact', onclick: compact }, 'Compact'),
+      h('button', { class: 'chip', 'data-k': 'mode', onclick: openPalette }, 'Mode'))
+    elements.chips.replaceChildren(...chips)
+  }
+}
+
+function updateError() {
+  const signature = state.error || ''
+  const current = elements.view === 'session' ? elements.errorSignature : elements.homeError
+  if (signature === current) return
+  const node = signature ? h('div', { class: 'error-banner', role: 'alert' }, `Could not refresh: ${signature}`) : null
+  if (elements.error.children.length) elements.error.replaceChildren()
+  if (node) elements.error.append(node)
+  if (elements.view === 'session') elements.errorSignature = signature
+  else elements.homeError = signature
+}
+
+function updateStale(d) {
+  const signature = d?.stale ? 'stale' : ''
+  if (signature === elements.staleSignature) return
+  elements.staleSignature = signature
+  if (elements.staleNode) elements.staleNode.remove()
+  elements.staleNode = signature ? h('section', { class: 'stale-banner' },
+    h('strong', {}, 'This session runs older remote code'),
+    h('span', {}, 'On the Mac: quit OMP, run omp -r, then /remote on.')) : null
+  if (elements.staleNode) elements.stale.append(elements.staleNode)
+}
+
+function itemId(i, index) {
+  return String(i.id ?? `${i.at ?? 0}:${i.kind}:${index}`)
+}
+const itemSignature = i => JSON.stringify([i.text || '', Boolean(i.isError), Boolean(i.hasBody)])
+const toolKey = id => `${state.sessionId}:${id}`
+
+async function loadTool(i, id) {
+  const key = toolKey(id)
+  if (!i.id || state.toolBodies.has(key) || state.toolLoading.has(key)) return
+  state.toolLoading.add(key)
+  try {
+    state.toolBodies.set(key, await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/items/${encodeURIComponent(i.id)}`))
+  } catch (e) {
+    state.toolBodies.set(key, { detail: '', output: `! ${e.message}`, isError: true })
+  } finally {
+    state.toolLoading.delete(key)
+    patchTool(i, id)
+  }
+}
+
+function toolBody(i, id) {
+  if (!i.hasBody) return [h('div', { class: 'tool-empty' }, state.detail?.stale ? 'Tool output is unavailable. Restart this OMP session to capture it.' : 'Nothing recorded for this call.')]
+  const body = state.toolBodies.get(toolKey(id))
+  if (!body) return [h('div', { class: 'tool-empty' }, state.toolLoading.has(toolKey(id)) ? 'Loading…' : 'Open to load output')]
+  const images = (body.images || []).filter(img => /^image\/(png|jpeg|webp|gif)$/.test(img.mimeType) && img.data.length <= 2_000_000).slice(0, 3)
   return [
-    h('header', { class: 'bar' }, h('span', { class: 'tag' }, 'omp'), h('span', { class: 'meta' }, n === 1 ? '1 session' : `${n} sessions`)),
-    h('main', { class: 'ls' }, n ? rows : h('div', { class: 'empty' },
-      h('p', {}, 'Nothing is shared yet.'),
-      h('p', { class: 'cmd' }, h('span', { class: 'amber' }, '❯ '), '/remote on'),
-      h('p', { class: 'dim' }, 'Run it in an OMP session on your Mac and it shows up here.'))),
+    body.detail ? h('pre', { class: 'tool-call' }, body.detail) : null,
+    body.output ? h('pre', { class: `tool-out${body.isError ? ' error' : ''}` }, body.output)
+      : images.length ? null : h('div', { class: 'tool-empty' }, state.detail?.status === 'working' ? 'Running…' : 'No output'),
+    ...images.map(img => h('img', { class: 'tool-img', src: `data:${img.mimeType};base64,${img.data}`, alt: 'Image returned by the tool', loading: 'lazy' })),
   ]
 }
 
-function viewRequest(d) {
+function logLine(i, id) {
+  if (i.kind === 'tool') {
+    const flat = String(i.text || '').replace(/\s+/g, ' ').trim()
+    const space = flat.indexOf(' ')
+    const name = space === -1 ? flat : flat.slice(0, space)
+    const arg = space === -1 ? '' : flat.slice(space + 1)
+    const key = toolKey(id)
+    const isOpen = state.openTools.has(key)
+    if (isOpen && i.hasBody) loadTool(i, id)
+    return h('div', { class: `msg tool${i.isError ? ' error' : ''}`, 'data-id': id },
+      h('details', {
+        class: 'tool-details',
+        open: isOpen,
+        ontoggle: e => {
+          if (e.currentTarget.open) {
+            state.openTools.add(key)
+            patchTool(i, id)
+            if (i.hasBody) loadTool(i, id)
+          } else {
+            state.openTools.delete(key)
+            patchTool(i, id)
+          }
+        },
+      },
+        h('summary', {},
+          h('span', { class: 'tool-name' }, name),
+          arg ? h('span', { class: 'tool-arg' }, arg) : null),
+        ...(isOpen ? toolBody(i, id) : [])))
+  }
+  if (i.kind === 'user') return h('div', { class: 'msg user', 'data-id': id }, h('div', { class: 'bubble' }, i.text))
+  if (i.kind === 'notice') return h('div', { class: `msg note${i.isError ? ' error' : ''}`, 'data-id': id }, i.text)
+  return h('div', { class: `msg agent${i.isError ? ' error' : ''}`, 'data-id': id }, h('div', { class: 'md' }, ...md(i.text)))
+}
+
+function patchTool(i, id) {
+  const current = state.chatNodes.get(id)
+  if (!current || !elements.chat.contains(current)) return
+  const follow = state.stickToEnd || nearEnd()
+  const details = current.children[0]
+  const summary = details?.children[0]
+  if (!details || !summary) return
+  details.open = state.openTools.has(toolKey(id))
+  details.replaceChildren(summary, ...(details.open ? toolBody(i, id) : []))
+  if (follow) scrollToEnd()
+}
+
+function patchChat(d) {
+  const timeline = d.timeline || []
+  const entries = timeline.map((item, index) => ({ item, id: itemId(item, index), signature: itemSignature(item) }))
+  const ids = entries.map(entry => entry.id)
+  const wanted = new Set(ids)
+  const previousOrder = state.chatOrder
+  const oldRetained = previousOrder.filter(id => wanted.has(id))
+  const nextRetained = ids.filter(id => state.chatNodes.has(id))
+  const removed = previousOrder.some(id => !wanted.has(id))
+  const reordered = oldRetained.some((id, index) => id !== nextRetained[index])
+  const rebuild = removed || reordered
+  let changed = false
+
+  if (rebuild) {
+    elements.chat.replaceChildren()
+    state.chatNodes.clear()
+    state.chatSignatures.clear()
+    state.chatOrder = []
+    elements.liveNode = null
+    elements.liveSignature = ''
+    if (entries.length) elements.chatEmpty.remove()
+    else elements.chat.append(elements.chatEmpty)
+    for (const entry of entries) {
+      const node = logLine(entry.item, entry.id)
+      elements.chat.append(node)
+      state.chatNodes.set(entry.id, node)
+      state.chatSignatures.set(entry.id, entry.signature)
+      state.chatOrder.push(entry.id)
+    }
+    changed = true
+  } else {
+    if (entries.length && elements.chatEmpty.parentNode === elements.chat) {
+      elements.chatEmpty.remove()
+      changed = true
+    }
+    if (!entries.length && elements.chatEmpty.parentNode !== elements.chat) {
+      elements.chat.append(elements.chatEmpty)
+      changed = true
+    }
+    for (let index = 0; index < entries.length; index++) {
+      const entry = entries[index]
+      const current = state.chatNodes.get(entry.id)
+      if (current) {
+        if (state.chatSignatures.get(entry.id) !== entry.signature) {
+          const next = logLine(entry.item, entry.id)
+          current.replaceWith(next)
+          state.chatNodes.set(entry.id, next)
+          state.chatSignatures.set(entry.id, entry.signature)
+          changed = true
+        }
+      } else {
+        const next = logLine(entry.item, entry.id)
+        const nextExisting = ids.slice(index + 1).map(id => state.chatNodes.get(id)).find(Boolean)
+        elements.chat.insertBefore(next, nextExisting || elements.liveNode || null)
+        state.chatNodes.set(entry.id, next)
+        state.chatSignatures.set(entry.id, entry.signature)
+        changed = true
+      }
+    }
+    state.chatOrder = ids
+  }
+
+  const liveText = d.status === 'working' ? (d.currentTool ? `$ ${d.currentTool}` : 'Thinking…') : ''
+  if (liveText !== state.liveSignature) {
+    state.liveSignature = liveText
+    if (elements.liveNode) {
+      elements.liveNode.remove()
+      elements.liveNode = null
+    }
+    if (liveText) {
+      elements.liveNode = h('div', { class: 'msg live' },
+        h('span', { class: 'live-dot', 'aria-hidden': 'true' }),
+        liveText)
+      elements.chat.append(elements.liveNode)
+    }
+    changed = true
+  } else if (elements.liveNode && elements.liveNode.textContent !== liveText) {
+    elements.liveNode.textContent = liveText
+    changed = true
+  }
+  return changed
+}
+
+function requestNodes(d) {
   const out = []
-  for (const a of d.approvals) out.push(h('section', { class: 'req' },
-    h('div', { class: 'req-head' }, `approval waiting on Mac: ${a.toolName}`),
-    h('div', { class: 'req-body' }, h('p', { class: 'dim' }, 'Approve or deny it at the Mac. You can stop the turn from here.'),
-      h('button', { class: 'key stop', onclick: () => command({ kind: 'abort' }, 'Stopped') }, 'Stop turn'))))
-  for (const r of d.requests) {
+  for (const a of d.approvals || []) out.push(h('section', { class: 'request approval-card' },
+    h('div', { class: 'req-head' }, `Approval on the Mac · ${a.toolName}`),
+    h('div', { class: 'req-body' },
+      h('p', {}, 'Approve or deny this request on the Mac. You can stop the turn from here.'),
+      h('button', { class: 'action stop', onclick: () => command({ kind: 'abort' }, 'Stopped') }, 'Stop turn'))))
+  for (const r of d.requests || []) {
     if (r.kind === 'plan') {
-      out.push(h('section', { class: 'req' }, h('div', { class: 'req-head' }, `plan review: ${r.title}`),
-        h('div', { class: 'req-body' }, h('div', { class: 'plan md' }, ...md(r.planContent)),
+      out.push(h('section', { class: 'request' },
+        h('div', { class: 'req-head' }, `Review plan · ${r.title}`),
+        h('div', { class: 'req-body' },
+          h('div', { class: 'plan md' }, ...md(r.planContent)),
           ...r.choices.map(c => h('button', {
-            class: c.id === 'execute' ? 'key go' : 'key',
+            class: c.id === 'execute' ? 'action primary' : 'action',
             onclick: async () => {
               let feedback
               if (c.id === 'refine') { feedback = prompt('Feedback for the plan'); if (!feedback) return }
@@ -99,24 +531,33 @@ function viewRequest(d) {
           }, c.label)))))
       continue
     }
-    const form = h('form', { oninput: () => { state.askDraftRequestId = r.requestId }, onchange: () => { state.askDraftRequestId = r.requestId }, onsubmit: async e => {
-      e.preventDefault()
-      const values = {}
-      for (const f of r.form.fields) {
-        if (f.kind === 'checkbox') values[f.name] = [...form.querySelectorAll(`input[name="${CSS.escape(f.name)}"]:checked`)].map(i => i.value)
-        else if (f.kind === 'radio') { const c = form.querySelector(`input[name="${CSS.escape(f.name)}"]:checked`); values[f.name] = c ? c.value : '' }
-        else values[f.name] = form.elements[f.name].value
-      }
-      try {
-        const ack = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/ask/${encodeURIComponent(r.requestId)}`, { values })
-        if (ack.ok) state.askDraftRequestId = null
-        toast(ack.ok ? 'Answer sent' : `✗ ${ack.error}`)
-      } catch (err) { toast(`✗ ${err.message}`) }
-    } },
+    let form
+    form = h('form', {
+      oninput: () => { state.askDraftRequestId = r.requestId },
+      onchange: () => { state.askDraftRequestId = r.requestId },
+      onsubmit: async e => {
+        e.preventDefault()
+        const values = {}
+        for (const field of r.form.fields) {
+          if (field.kind === 'checkbox') values[field.name] = [...form.querySelectorAll(`input[name="${CSS.escape(field.name)}"]:checked`)].map(input => input.value)
+          else if (field.kind === 'radio') {
+            const checked = form.querySelector(`input[name="${CSS.escape(field.name)}"]:checked`)
+            values[field.name] = checked ? checked.value : ''
+          } else values[field.name] = form.elements[field.name].value
+        }
+        try {
+          const ack = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/ask/${encodeURIComponent(r.requestId)}`, { values })
+          if (ack.ok) state.askDraftRequestId = null
+          toast(ack.ok ? 'Answer sent' : `✗ ${ack.error}`)
+        } catch (err) { toast(`✗ ${err.message}`) }
+      },
+    },
       ...r.form.intro.map(p => h('p', {}, p)),
-      ...r.form.fields.map(f => h('div', { class: 'field' }, h('span', { class: 'field-label' }, f.label), fieldInput(f))),
-      h('button', { class: 'key go', type: 'submit' }, 'Send answer'))
-    out.push(h('section', { class: 'req' }, h('div', { class: 'req-head' }, 'the agent is asking you'), h('div', { class: 'req-body' }, form)))
+      ...r.form.fields.map(field => h('div', { class: 'field' }, h('span', { class: 'field-label' }, field.label), fieldInput(field))),
+      h('button', { class: 'action primary', type: 'submit' }, 'Send answer'))
+    out.push(h('section', { class: 'request ask-card' },
+      h('div', { class: 'req-head' }, 'The agent is asking you'),
+      h('div', { class: 'req-body' }, form)))
   }
   return out
 }
@@ -130,25 +571,176 @@ function fieldInput(f) {
   return h('input', { type: f.kind === 'number' ? 'number' : 'text', name: f.name, value: f.value, required: f.required })
 }
 
-// ── markdown: a small, safe subset rendered straight to DOM nodes (never innerHTML) ──
+function patchRequests(d) {
+  const requestSignature = JSON.stringify([d.approvals || [], d.requests || []])
+  if (requestSignature === state.requestSignature) return
+  const pendingDraft = state.askDraftRequestId && (d.requests || []).some(r => r.requestId === state.askDraftRequestId)
+  if (pendingDraft) return
+  state.requestSignature = requestSignature
+  if (state.askDraftRequestId && !(d.requests || []).some(r => r.requestId === state.askDraftRequestId)) state.askDraftRequestId = null
+  elements.requests.replaceChildren(...requestNodes(d))
+  elements.requests.hidden = (d.approvals || []).length + (d.requests || []).length === 0
+}
+
+function patchSession() {
+  const d = state.detail
+  updateError()
+  if (!d) return
+  const follow = state.stickToEnd || nearEnd()
+  updateHeader(d)
+  updateStale(d)
+  const chatChanged = patchChat(d)
+  patchRequests(d)
+  elements.requests.hidden = (d.approvals || []).length + (d.requests || []).length === 0
+  if (state.sheet) updateSheet()
+  if (follow && (chatChanged || state.stickToEnd)) scrollToEnd()
+}
+
+function compact() {
+  const focus = prompt('Compact focus (optional)')
+  if (focus !== null) return command(focus ? { kind: 'compact', focus } : { kind: 'compact' }, 'Compacting')
+}
+
+function setSheet(sheet) {
+  state.sheet = sheet
+  if (!sheet) {
+    elements.sheet?.remove()
+    elements.sheet = null
+    elements.sheetPanel = null
+    elements.sheetBody = null
+    state.sheetSignature = null
+    return
+  }
+  updateSheet(true)
+}
+
+function ensureModels() {
+  if (state.models !== null || state.modelLoading || state.sheet !== 'commands') return
+  state.modelLoading = true
+  api(`/api/sessions/${encodeURIComponent(state.sessionId)}/command`, { command: { kind: 'list_models' } })
+    .then(a => { state.models = a.ok ? a.data.models : [] })
+    .catch(() => { state.models = [] })
+    .finally(() => {
+      state.modelLoading = false
+      updateSheet(true)
+    })
+}
+
+function updateSheet(force = false) {
+  if (!state.sheet || !state.detail) return
+  ensureModels()
+  const d = state.detail
+  const signature = JSON.stringify([
+    state.sheet, d.model, d.thinking, d.modes, d.costUsd, d.tokens, d.contextWindow,
+    d.contextPercent, d.cwd, d.todos, d.subagents, state.models, state.openSub,
+  ])
+  if (!force && signature === state.sheetSignature) return
+  state.sheetSignature = signature
+  if (!elements.sheet) {
+    elements.sheet = h('div', {
+      class: 'sheet',
+      onclick: e => { if (e.target === e.currentTarget) setSheet(null) },
+    })
+    elements.sheetPanel = h('div', { class: 'sheet-panel' })
+    elements.sheetBody = h('div', { class: 'sheet-body' })
+    elements.sheet.append(elements.sheetPanel)
+    document.getElementById('app').append(elements.sheet)
+  }
+  const head = h('div', { class: 'palette-head' },
+    h('strong', {}, state.sheet === 'info' ? 'Session info' : 'Controls'),
+    h('button', { class: 'close-sheet', onclick: () => setSheet(null), 'aria-label': 'Close' }, 'Close'))
+  elements.sheetBody.replaceChildren(...(state.sheet === 'info' ? infoContent(d) : commandContent(d)))
+  elements.sheetPanel.replaceChildren(head, elements.sheetBody)
+}
+
+function infoContent(d) {
+  const kv = (key, value) => h('div', { class: 'kv' }, h('span', { class: 'k' }, `${key}: `), h('span', {}, value))
+  const tasks = (d.todos || []).flatMap(p => p.tasks || [])
+  const done = tasks.filter(t => t.status === 'completed').length
+  const nodes = [
+    h('section', { class: 'info-section' },
+      h('h3', {}, 'Session'),
+      kv('Model', d.model), kv('Thinking', d.thinking), kv('Modes', d.modes),
+      kv('Cost', fmtCost(d.costUsd)),
+      d.tokens == null ? null : kv('Tokens', `${d.tokens}${d.contextWindow == null ? '' : ` / ${d.contextWindow}`}`),
+      kv('Folder', tilde(d.cwd)),
+      d.contextPercent == null ? null : h('div', { class: 'context' },
+        h('h3', {}, `Context ${Math.round(d.contextPercent)}%`),
+        h('div', { class: 'meter' }, meter(d.contextPercent)))),
+    h('section', { class: 'info-section' },
+      h('h3', {}, tasks.length ? `Todos · ${done}/${tasks.length}` : 'Todos'),
+      tasks.length ? null : h('p', { class: 'muted' }, 'No todo list'),
+      ...tasks.map(t => {
+        const kind = t.status === 'completed' ? 'done' : t.status === 'in_progress' ? 'doing' : ''
+        return h('div', { class: `todo ${kind}` },
+          h('span', {}, kind === 'done' ? '✓' : kind === 'doing' ? '●' : '○'),
+          h('span', {}, t.content))
+      })),
+    h('section', { class: 'info-section' },
+      h('h3', {}, `Subagents · ${(d.subagents || []).length}`),
+      (d.subagents || []).length === 0 ? h('p', { class: 'muted' }, 'None spawned') : null,
+      ...(d.subagents || []).map(s => h('button', {
+        class: `subagent st-${s.status === 'running' ? 'working' : s.status === 'failed' ? 'offline' : 'idle'}`,
+        onclick: () => { state.openSub = state.openSub === s.id ? null : s.id; updateSheet(true) },
+      },
+        h('span', { class: 'subagent-row' },
+          h('span', { class: 'dot', 'aria-hidden': 'true' }),
+          h('span', {}, s.id),
+          h('span', { class: 'muted' }, shortModel(s.model))),
+        s.activity ? h('span', { class: 'subagent-activity' }, `$ ${s.activity}`) : null,
+        state.openSub === s.id ? h('div', { class: 'subagent-log md' }, ...(s.timeline?.length ? s.timeline.flatMap(t => md(typeof t === 'string' ? t : t.text || '')) : ['No replies yet'])) : null))),
+  ]
+  return nodes
+}
+
+function commandContent(d) {
+  const modes = String(d.modes || '').split(',')
+  const planOn = modes.includes('plan')
+  const loopOn = modes.includes('loop')
+  return [
+    h('h3', {}, 'Model'),
+    state.models
+      ? h('select', { onchange: e => command({ kind: 'set_model', spec: e.target.value }, 'Model switched') },
+        ...state.models.map(model => h('option', { value: model, selected: model === d.model }, model)))
+      : h('div', { class: 'muted' }, state.modelLoading ? 'Loading models…' : 'Models unavailable'),
+    h('h3', {}, 'Thinking'),
+    h('div', { class: 'control-row' }, ...THINKING.map(level => h('button', {
+      class: level === d.thinking ? 'action selected' : 'action',
+      onclick: () => command({ kind: 'set_thinking', level }, `Thinking ${level}`),
+    }, level))),
+    h('h3', {}, 'Modes'),
+    h('div', { class: 'control-row' },
+      h('button', { class: planOn ? 'action selected' : 'action', onclick: () => command({ kind: 'mode', request: { mode: 'plan', action: planOn ? 'exit' : 'enter' } }, planOn ? 'Plan mode off' : 'Plan mode on') }, planOn ? 'Leave plan' : 'Plan'),
+      h('button', { class: 'action', onclick: () => { const objective = prompt('Goal objective'); if (objective) command({ kind: 'mode', request: { mode: 'goal', action: 'enter', objective } }, 'Goal set') } }, 'Set goal'),
+      h('button', { class: 'action', onclick: () => command({ kind: 'mode', request: { mode: 'goal', action: 'pause' } }, 'Goal paused') }, 'Pause goal'),
+      h('button', { class: 'action', onclick: () => command({ kind: 'mode', request: { mode: 'goal', action: 'drop' } }, 'Goal dropped') }, 'Drop goal'),
+      loopOn
+        ? h('button', { class: 'action selected', onclick: () => command({ kind: 'mode', request: { mode: 'loop', action: 'exit' } }, 'Loop stopped') }, 'Stop loop')
+        : h('button', { class: 'action', onclick: () => { const text = prompt('Loop prompt (optional)'); if (text !== null) command({ kind: 'mode', request: text ? { mode: 'loop', action: 'enter', prompt: text } : { mode: 'loop', action: 'enter' } }, 'Loop started') } }, 'Loop')),
+    h('h3', {}, 'Session'),
+    h('div', { class: 'control-row' },
+      h('button', { class: 'action', onclick: compact }, 'Compact'),
+      h('button', { class: 'action stop', onclick: () => command({ kind: 'abort' }, 'Stopped') }, 'Stop turn'),
+      h('button', { class: 'action stop', onclick: () => { if (confirm('Turn remote off for this session?')) command({ kind: 'remote_off' }, 'Remote off').then(back) } }, 'Remote off')),
+  ]
+}
+
 function link(text, url) {
-  return h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', onclick: e => { if (tg && tg.openLink) { e.preventDefault(); tg.openLink(url) } } }, text)
+  return h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', onclick: e => { if (tg?.openLink) { e.preventDefault(); tg.openLink(url) } } }, text)
 }
 
 function mdInline(text) {
   const out = []
-  // Order matters: code spans first so their contents stay literal. Underscore emphasis is left out on purpose:
-  // agent output is full of snake_case identifiers.
   const re = /(`[^`\n]+`)|(\*\*[^*\n]+?\*\*)|(\*[^*\s][^*\n]*?\*)|(\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\))|(https?:\/\/[^\s<>()]*[^\s<>().,;:!?'"`*])/g
   let last = 0
-  let m
-  while ((m = re.exec(text))) {
-    if (m.index > last) out.push(text.slice(last, m.index))
-    if (m[1]) out.push(h('code', {}, m[1].slice(1, -1)))
-    else if (m[2]) out.push(h('strong', {}, ...mdInline(m[2].slice(2, -2))))
-    else if (m[3]) out.push(h('em', {}, ...mdInline(m[3].slice(1, -1))))
-    else if (m[4]) out.push(link(m[5], m[6]))
-    else if (m[7]) out.push(link(m[7], m[7]))
+  let match
+  while ((match = re.exec(text))) {
+    if (match.index > last) out.push(text.slice(last, match.index))
+    if (match[1]) out.push(h('code', {}, match[1].slice(1, -1)))
+    else if (match[2]) out.push(h('strong', {}, ...mdInline(match[2].slice(2, -2))))
+    else if (match[3]) out.push(h('em', {}, ...mdInline(match[3].slice(1, -1))))
+    else if (match[4]) out.push(link(match[5], match[6]))
+    else if (match[7]) out.push(link(match[7], match[7]))
     last = re.lastIndex
   }
   if (last < text.length) out.push(text.slice(last))
@@ -194,19 +786,18 @@ function md(src) {
       while (i < lines.length && MD_ROW.test(lines[i])) rows.push(cells(lines[i++]))
       out.push(h('div', { class: 'md-table' }, h('table', {},
         h('thead', {}, h('tr', {}, ...header.map(c => h('th', {}, ...mdInline(c))))),
-        h('tbody', {}, ...rows.map(r => h('tr', {}, ...r.map(c => h('td', {}, ...mdInline(c)))))))))
+        h('tbody', {}, ...rows.map(row => h('tr', {}, ...row.map(c => h('td', {}, ...mdInline(c)))))))))
       continue
     }
     if (MD_ITEM.test(line)) {
       const ordered = /\d/.test(line.match(MD_ITEM)[2])
       const items = []
       while (i < lines.length && MD_ITEM.test(lines[i])) {
-        const mm = lines[i].match(MD_ITEM)
-        let text = mm[3]
+        const match = lines[i].match(MD_ITEM)
+        let text = match[3]
         i++
-        // Indented continuation lines belong to the item above.
         while (i < lines.length && lines[i].trim() && !MD_ITEM.test(lines[i]) && /^\s{2,}/.test(lines[i])) text += ` ${lines[i++].trim()}`
-        items.push(h('li', { class: mm[1].length >= 2 ? 'nested' : null }, ...mdInline(text)))
+        items.push(h('li', { class: match[1].length >= 2 ? 'nested' : null }, ...mdInline(text)))
       }
       out.push(h(ordered ? 'ol' : 'ul', {}, ...items))
       continue
@@ -215,219 +806,113 @@ function md(src) {
     while (i < lines.length && lines[i].trim() && !MD_FENCE.test(lines[i]) && !MD_HEAD.test(lines[i]) && !MD_QUOTE.test(lines[i]) && !MD_ITEM.test(lines[i])) body.push(lines[i++])
     if (body.length === 0) body.push(lines[i++])
     const parts = []
-    body.forEach((l, n) => { if (n) parts.push(h('br', {})); parts.push(...mdInline(l)) })
+    body.forEach((line, index) => { if (index) parts.push(h('br', {})); parts.push(...mdInline(line)) })
     out.push(h('p', {}, ...parts))
   }
   return out
 }
 
-const toolKey = i => `${state.sessionId}:${i.id}`
-
-async function loadTool(i) {
-  const key = toolKey(i)
-  if (state.toolBodies.has(key) || state.toolLoading.has(key)) return
-  state.toolLoading.add(key)
-  try {
-    state.toolBodies.set(key, await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/items/${i.id}`))
-  } catch (e) {
-    state.toolBodies.set(key, { detail: '', output: `! ${e.message}`, isError: true })
-  } finally {
-    state.toolLoading.delete(key)
-    render()
-  }
-}
-
-function toolBody(i) {
-  if (!i.hasBody) return [h('div', { class: 'tool-empty' }, state.detail && state.detail.stale ? 'not available: restart this OMP session to capture tool output' : 'nothing recorded for this call')]
-  const body = state.toolBodies.get(toolKey(i))
-  if (!body) return [h('div', { class: 'tool-empty' }, 'loading…')]
-  const images = (body.images || []).filter(img => /^image\/(png|jpeg|webp|gif)$/.test(img.mimeType))
-  return [
-    body.detail ? h('pre', { class: 'tool-call' }, body.detail) : null,
-    body.output
-      ? h('pre', { class: `tool-out${body.isError ? ' error' : ''}` }, body.output)
-      : images.length ? null : h('div', { class: 'tool-empty' }, state.detail && state.detail.status === 'working' ? 'running…' : 'no output'),
-    ...images.map(img => h('img', { class: 'tool-img', src: `data:${img.mimeType};base64,${img.data}`, alt: 'Image returned by the tool', loading: 'lazy' })),
-  ]
-}
-
-function logLine(i) {
-  if (i.kind === 'tool') {
-    const flat = i.text.replace(/\s+/g, ' ').trim()
-    const space = flat.indexOf(' ')
-    const name = space === -1 ? flat : flat.slice(0, space)
-    const arg = space === -1 ? '' : flat.slice(space + 1)
-    const key = toolKey(i)
-    const isOpen = state.openTools.has(key)
-    // Open state lives in `state`, so the 2.5 s redraw keeps an expanded call expanded.
-    if (isOpen && i.hasBody) loadTool(i)
-    return h('details', {
-      class: `line tool${i.isError ? ' error' : ''}`,
-      open: isOpen,
-      ontoggle: e => {
-        if (e.currentTarget.open) { state.openTools.add(key); if (i.hasBody) loadTool(i) } else state.openTools.delete(key)
-      },
-    },
-      h('summary', {}, h('span', { class: 'tool-name' }, name), arg ? h('span', { class: 'tool-arg' }, arg) : null),
-      ...(isOpen ? toolBody(i) : []))
-  }
-  if (i.kind === 'user') return h('div', { class: 'line user' }, h('span', { class: 'pfx' }, '❯'), i.text)
-  if (i.kind === 'notice') return h('div', { class: `line notice${i.isError ? ' error' : ''}` }, h('span', { class: 'pfx' }, i.isError ? '!' : '#'), i.text)
-  return h('div', { class: `line assistant md${i.isError ? ' error' : ''}` }, ...md(i.text))
-}
-
-function viewActivity(d) {
-  const tasks = d.todos.flatMap(p => p.tasks)
-  const done = tasks.filter(t => t.status === 'completed').length
-  const SUB = { running: '●', done: '✓', failed: '×' }
-  return h('main', { class: 'pane' },
-    h('h2', {}, 'Running now'),
-    h('div', { class: d.currentTool ? 'cyan' : 'dim' }, d.currentTool ? `$ ${d.currentTool}` : 'nothing'),
-    h('h2', {}, tasks.length ? `Todos ${done}/${tasks.length}` : 'Todos'),
-    tasks.length === 0 ? h('div', { class: 'dim' }, 'no todo list') : null,
-    ...tasks.map(t => {
-      const kind = t.status === 'completed' ? 'done' : t.status === 'in_progress' ? 'doing' : ''
-      return h('div', { class: `todo ${kind}` }, h('span', {}, kind === 'done' ? '[x]' : kind === 'doing' ? '[>]' : '[ ]'), h('span', {}, t.content))
-    }),
-    h('h2', {}, `Subagents ${d.subagents.length}`),
-    d.subagents.length === 0 ? h('div', { class: 'dim' }, 'none spawned') : null,
-    ...d.subagents.map(s => h('button', { class: `sub st-${s.status === 'running' ? 'working' : s.status === 'failed' ? 'offline' : 'idle'}`, onclick: () => { state.openSub = state.openSub === s.id ? null : s.id; render() } },
-      h('span', { class: 'sub-row' }, h('span', { class: 'glyph' }, SUB[s.status] || ''), h('span', {}, s.id), h('span', { class: 'dim' }, shortModel(s.model))),
-      s.activity ? h('span', { class: 'sub-act' }, `$ ${s.activity}`) : null,
-      state.openSub === s.id ? h('div', { class: 'sub-log md' }, ...(s.timeline.length ? s.timeline.flatMap(t => md(t)) : ['no replies yet'])) : null)))
-}
-
-function viewInfo(d) {
-  const kv = (k, v) => h('div', { class: 'kv' }, h('span', { class: 'k' }, `${k}: `), h('span', {}, v))
-  return h('main', { class: 'pane' },
-    h('h2', {}, 'Session'),
-    kv('Model', d.model), kv('Thinking', d.thinking), kv('Modes', d.modes), kv('Cost', fmtCost(d.costUsd)),
-    d.tokens == null ? null : kv('Tokens', `${d.tokens}${d.contextWindow == null ? '' : ` / ${d.contextWindow}`}`),
-    kv('Folder', tilde(d.cwd)),
-    d.contextPercent == null ? null : h('div', {}, h('h2', {}, `Context ${Math.round(d.contextPercent)}%`), h('div', { class: 'meter' }, meter(d.contextPercent))))
-}
-
-function viewSession() {
-  const d = state.detail
-  if (!d) return [h('header', { class: 'bar' }, h('button', { class: 'back', onclick: back, 'aria-label': 'Back' }, '‹'), h('span', { class: 'meta' }, 'connecting…'))]
-  const header = h('header', { class: 'bar' },
-    h('button', { class: 'back', onclick: back, 'aria-label': 'Back' }, '‹'),
-    h('span', { class: 'tag' }, d.title),
-    stateCell(d),
-    h('span', { class: 'grow' }),
-    d.contextPercent == null ? null : h('span', { class: 'meta' }, `ctx ${Math.round(d.contextPercent)}%`),
-    h('button', { class: 'palette-btn', onclick: openPalette, 'aria-label': 'Commands' }, ':'))
-  let body
-  if (state.tab === 'chat') {
-    body = h('main', { class: 'log' },
-      d.timeline.length === 0 ? h('div', { class: 'line log-empty' }, 'No messages yet. Type a prompt below.') : null,
-      ...d.timeline.map(logLine),
-      d.status === 'working' ? h('div', { class: 'line live' }, h('span', { class: 'pfx spin', 'aria-hidden': 'true' }), d.currentTool ? `$ ${d.currentTool}` : 'thinking') : null)
-  } else body = state.tab === 'activity' ? viewActivity(d) : viewInfo(d)
-  const offline = d.status === 'offline'
-  const input = h('textarea', {
-    rows: 1,
-    'aria-label': 'Prompt',
-    placeholder: offline ? 'session offline' : (d.status === 'working' ? 'steer the running turn' : 'prompt'),
-    disabled: offline,
-    oninput: e => { state.composerDraft = e.target.value },
-  })
-  input.value = state.composerDraft
-  const send = async () => {
-    const text = input.value.trim()
-    if (!text) return
-    input.value = ''
-    state.composerDraft = ''
-    await command({ kind: 'prompt', text }, d.status === 'working' ? 'Steered' : 'Sent')
-  }
-  const dock = h('footer', { class: 'dock' },
-    h('nav', { class: 'panes' }, ...['chat', 'activity', 'info'].map(t => h('button', { class: state.tab === t ? 'on' : '', onclick: () => { state.tab = t; state.stickToEnd = t === 'chat'; render() } }, t))),
-    h('div', { class: 'composer' }, h('span', { class: 'pfx' }, '❯'), input, h('button', { class: 'send', disabled: offline, onclick: send, 'aria-label': 'Send' }, '⏎')))
-  const stale = d.stale ? h('section', { class: 'req stale' }, h('div', { class: 'req-head' }, 'this OMP session runs older remote code'),
-    h('div', { class: 'req-body' }, h('p', {}, 'Tool output and other new features are missing. On the Mac: quit it, run omp -r, then /remote on.'))) : null
-  return [header, stale, ...viewRequest(d), body, dock, state.sheet ? viewSheet(d) : null]
-}
-
-function viewSheet(d) {
-  const close = () => { state.sheet = false; render() }
-  if (!state.models) api(`/api/sessions/${encodeURIComponent(state.sessionId)}/command`, { command: { kind: 'list_models' } })
-    .then(a => { state.models = a.ok ? a.data.models : []; render() }).catch(() => { state.models = [] })
-  const modes = d.modes.split(',')
-  const planOn = modes.includes('plan')
-  const loopOn = modes.includes('loop')
-  return h('div', { class: 'sheet', onclick: e => { if (e.target === e.currentTarget) close() } }, h('div', { class: 'palette' },
-    h('div', { class: 'palette-head' }, h('span', { class: 'amber' }, ': commands'), h('button', { class: 'key', onclick: close }, 'Close')),
-    h('h3', {}, 'Model'),
-    state.models ? h('select', { onchange: e => command({ kind: 'set_model', spec: e.target.value }, 'Model switched') },
-      ...state.models.map(m => h('option', { value: m, selected: m === d.model }, m))) : h('div', { class: 'dim' }, 'loading models…'),
-    h('h3', {}, 'Thinking'),
-    h('div', {}, ...THINKING.map(l => h('button', { class: l === d.thinking ? 'key on' : 'key', onclick: () => command({ kind: 'set_thinking', level: l }, `Thinking ${l}`) }, l))),
-    h('h3', {}, 'Modes'),
-    h('div', {},
-      h('button', { class: planOn ? 'key on' : 'key', onclick: () => command({ kind: 'mode', request: { mode: 'plan', action: planOn ? 'exit' : 'enter' } }, planOn ? 'Plan mode off' : 'Plan mode on') }, planOn ? 'Leave plan' : 'Plan'),
-      h('button', { class: 'key', onclick: () => { const o = prompt('Goal objective'); if (o) command({ kind: 'mode', request: { mode: 'goal', action: 'enter', objective: o } }, 'Goal set') } }, 'Set goal'),
-      h('button', { class: 'key', onclick: () => command({ kind: 'mode', request: { mode: 'goal', action: 'pause' } }, 'Goal paused') }, 'Pause goal'),
-      h('button', { class: 'key', onclick: () => command({ kind: 'mode', request: { mode: 'goal', action: 'drop' } }, 'Goal dropped') }, 'Drop goal'),
-      loopOn
-        ? h('button', { class: 'key on', onclick: () => command({ kind: 'mode', request: { mode: 'loop', action: 'exit' } }, 'Loop stopped') }, 'Stop loop')
-        : h('button', { class: 'key', onclick: () => { const p = prompt('Loop prompt (optional)'); if (p !== null) command({ kind: 'mode', request: p ? { mode: 'loop', action: 'enter', prompt: p } : { mode: 'loop', action: 'enter' } }, 'Loop started') } }, 'Loop')),
-    h('h3', {}, 'Session'),
-    h('div', {},
-      h('button', { class: 'key', onclick: () => { const f = prompt('Compact focus (optional)') ?? null; if (f !== null) command(f ? { kind: 'compact', focus: f } : { kind: 'compact' }, 'Compacting') } }, 'Compact'),
-      h('button', { class: 'key stop', onclick: () => command({ kind: 'abort' }, 'Stopped') }, 'Stop turn'),
-      h('button', { class: 'key stop', onclick: () => { if (confirm('Turn remote off for this session?')) command({ kind: 'remote_off' }, 'Remote off').then(back) } }, 'Remote off'))))
-}
-
 function render() {
-  const app = document.getElementById('app')
-  const scroller = document.scrollingElement || document.documentElement
-  const canScroll = Boolean(scroller) && typeof window.scrollTo === 'function'
-  // Follow new output like a terminal, but only if you were already reading the end.
-  const nearEnd = canScroll && scroller.scrollHeight - (scroller.scrollTop + window.innerHeight) < 80
-  const nodes = state.error ? [h('header', { class: 'bar' }, h('span', { class: 'tag' }, 'omp')), h('p', { class: 'err' }, `! ${state.error}`)] : state.view === 'list' ? viewList() : viewSession()
-  app.replaceChildren(...nodes.filter(Boolean))
-  if (tg && tg.BackButton) { if (state.view === 'session') tg.BackButton.show(); else tg.BackButton.hide() }
-  if (canScroll && state.view === 'session' && state.tab === 'chat' && state.detail && (state.stickToEnd || nearEnd)) {
-    window.scrollTo(0, scroller.scrollHeight)
-    state.stickToEnd = false
+  if (elements.sheet) elements.sheet.remove()
+  elements.sheet = null
+  elements.sheetPanel = null
+  elements.sheetBody = null
+  state.sheet = null
+  state.view === 'list' ? buildList() : buildSession()
+  if (tg?.BackButton) {
+    if (state.view === 'session') tg.BackButton.show()
+    else tg.BackButton.hide()
   }
 }
-function preserveEditing() {
-  const app = document.getElementById('app')
-  const active = document.activeElement
-  const tag = String(active && active.tagName || '').toUpperCase()
-  const focusedControl = app.contains(active) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)
-  const askStillPending = state.askDraftRequestId && state.detail?.requests.some(r => r.requestId === state.askDraftRequestId)
-  return focusedControl || Boolean(askStillPending)
+
+function patch() {
+  if (elements.view !== state.view) return render()
+  if (state.view === 'list') patchHome()
+  else patchSession()
 }
 
+function initialTarget(r) {
+  const query = typeof location === 'undefined' ? '' : location.search
+  const linked = new URLSearchParams(query || '').get('s') || tg?.initDataUnsafe?.start_param
+  return linked || r.target || null
+}
 
 async function refresh() {
   try {
     if (state.view === 'list') {
       const r = await api('/api/sessions')
-      state.sessions = r.sessions
-      if (!state.targetApplied && r.target && r.sessions.some(s => s.sessionId === r.target)) {
+      state.sessions = r.sessions || []
+      state.error = null
+      if (!state.targetApplied) {
         state.targetApplied = true
-        return open(r.target)
+        const target = initialTarget(r)
+        if (target && state.sessions.some(s => s.sessionId === target)) return open(target)
       }
-      state.targetApplied = true
+      patch()
     } else {
-      const detail = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}`)
+      const suffix = state.rev == null ? '' : `?since=${encodeURIComponent(state.rev)}`
+      const detail = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}${suffix}`)
+      if (detail.unchanged) {
+        state.rev = detail.rev ?? state.rev
+        state.error = null
+        updateError()
+        if (state.detail) updateHeader(state.detail)
+        return
+      }
       state.detail = detail
-      if (state.askDraftRequestId && !detail.requests.some(r => r.requestId === state.askDraftRequestId)) state.askDraftRequestId = null
-      // An expanded call fetched before it finished has no output yet; drop it so this redraw fetches the result.
-      for (const key of state.openTools) if (state.toolBodies.get(key)?.output === '') state.toolBodies.delete(key)
+      state.rev = Number.isFinite(detail.rev) ? detail.rev : null
+      state.error = null
+      if (state.askDraftRequestId && !(detail.requests || []).some(r => r.requestId === state.askDraftRequestId)) state.askDraftRequestId = null
+      for (let index = 0; index < (detail.timeline || []).length; index++) {
+        const item = detail.timeline[index]
+        const key = toolKey(itemId(item, index))
+        if (state.openTools.has(key) && state.toolBodies.get(key)?.output === '') {
+          state.toolBodies.delete(key)
+          loadTool(item, itemId(item, index))
+        }
+      }
+      patch()
     }
-    state.error = null
-  } catch (e) { state.error = e.message }
-  if ((!state.sheet || state.view !== 'session') && (state.view !== 'session' || !preserveEditing())) render()
+  } catch (e) {
+    state.error = e.message
+    patch()
+  }
+}
+function open(id) {
+  state.view = 'session'
+  state.error = null
+  state.sessionId = id
+  state.detail = null
+  state.rev = null
+  state.models = null
+  state.modelLoading = false
+  state.composerDraft = ''
+  state.askDraftRequestId = null
+  state.sheet = null
+  state.stickToEnd = true
+  state.chatNodes = new Map()
+  state.chatSignatures = new Map()
+  state.chatOrder = []
+  state.requestSignature = null
+  state.liveSignature = ''
+  render()
+  return refresh()
 }
 
-function open(id) { state.view = 'session'; state.sessionId = id; state.detail = null; state.models = null; state.tab = 'chat'; state.composerDraft = ''; state.askDraftRequestId = null; state.stickToEnd = true; render(); return refresh() }
-function back() { state.view = 'list'; state.sessionId = null; state.detail = null; state.sheet = false; state.composerDraft = ''; state.askDraftRequestId = null; render(); return refresh() }
+function back() {
+  state.view = 'list'
+  state.sessionId = null
+  state.detail = null
+  state.rev = null
+  state.sheet = null
+  state.composerDraft = ''
+  state.askDraftRequestId = null
+  state.stickToEnd = false
+  render()
+  return refresh()
+}
 
-if (tg && tg.BackButton) tg.BackButton.onClick(back)
+if (tg?.BackButton) tg.BackButton.onClick(back)
 setInterval(() => { if (document.visibilityState === 'visible') refresh() }, 2500)
 render()
 refresh()

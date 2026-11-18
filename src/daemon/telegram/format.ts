@@ -1,4 +1,3 @@
-import type { HistoryItem, SessionEvent, TodoPhase } from '../../protocol/messages'
 import type { SessionRecord } from '../registry'
 
 const WHOLE_SECRETS: RegExp[] = [
@@ -28,126 +27,102 @@ export function truncate(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`
 }
 
-export function splitMessage(text: string, max = 4096): string[] {
-  const parts: string[] = []
-  let rest = text
-  while (rest.length > max) {
-    const nl = rest.lastIndexOf('\n', max)
-    const cut = nl > 0 ? nl : max
-    parts.push(rest.slice(0, cut))
-    rest = rest.slice(nl > 0 ? cut + 1 : cut)
-  }
-  if (rest) parts.push(rest)
-  return parts
-}
-
 export function formatDuration(ms: number): string {
-  const s = Math.round(ms / 1000)
-  if (s < 60) return `${s}s`
-  const m = Math.floor(s / 60)
-  if (m < 60) return `${m}m${String(s % 60).padStart(2, '0')}s`
-  return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m`
+  const seconds = Math.round(ms / 1000)
+  if (seconds < 60) return `${seconds}s`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes}m${String(seconds % 60).padStart(2, '0')}s`
+  return `${Math.floor(minutes / 60)}h${String(minutes % 60).padStart(2, '0')}m`
 }
 
 export function formatCost(usd: number): string {
   return `$${usd.toFixed(2)}`
 }
 
-export function todoProgress(phases: TodoPhase[]): string {
-  const tasks = phases.flatMap(p => p.tasks)
-  if (tasks.length === 0) return ''
-  const done = tasks.filter(t => t.status === 'completed').length
-  const active = tasks.find(t => t.status === 'in_progress')
-  return `${done}/${tasks.length}${active ? ` · ${active.content}` : ''}`
+export function finishedCard(title: string, durationMs: number, costUsd: number, summary: string): string {
+  const head = `✅ <b>${escapeHtml(redact(title))}</b> finished · ${formatDuration(durationMs)} · ${formatCost(costUsd)}`
+  const safeSummary = redact(summary).trim()
+  return safeSummary ? `${head}\n${escapeHtml(safeSummary)}` : head
 }
 
-/** Plain text (no HTML) for the per-turn status message. */
-export function statusText(rec: SessionRecord, now: number): string {
-  const lines = [`⏳ working · ${formatDuration(now - (rec.runStartedAt ?? now))}`]
-  if (rec.currentTool) lines.push(`🔧 ${truncate(redact(rec.currentTool), 200)}`)
-  const todos = todoProgress(rec.todos)
-  if (todos) lines.push(`☑ ${truncate(redact(todos), 200)}`)
-  const ctx = rec.usage.contextPercent === null ? '' : ` · ctx ${Math.round(rec.usage.contextPercent)}%`
-  const running = [...rec.subagents.values()].filter(s => s.status === 'running').length
-  if (running) lines.push(`🤖 ${running} subagent${running === 1 ? '' : 's'} running`)
-  lines.push(`💲 ${formatCost(rec.usage.costUsd)}${ctx}`)
-  return lines.join('\n')
+export function needsYouCard(title: string, what: string): string {
+  return `🟡 <b>${escapeHtml(redact(title))}</b> needs you\n${escapeHtml(redact(what))}`
 }
 
-type TurnDone = Extract<SessionEvent, { kind: 'turn_done' }>
-
-export function doneStatusText(ev: TurnDone): string {
-  return `✔ done · ${formatDuration(ev.durationMs)} · ${formatCost(ev.costUsd)}`
+export function errorCard(title: string, message: string): string {
+  return `🔴 <b>${escapeHtml(redact(title))}</b> error\n${escapeHtml(truncate(redact(message), 200))}`
 }
 
-/** Inline markdown on already-escaped text → Telegram HTML (bold, italic, links, headings, bullets). */
-function formatEscaped(esc: string): string {
-  return esc
-    .replace(/^#{1,6}\s+(.+)$/gm, '<b>$1</b>')
-    .replace(/^(\s*)[-*+]\s+/gm, '$1• ')
-    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s"]+)\)/g, '<a href="$2">$1</a>')
-    .replace(/\*\*([^*\n]+?)\*\*/g, '<b>$1</b>')
-    .replace(/(^|[^*\w])\*([^*\s][^*\n]*?)\*(?!\w)/g, '$1<i>$2</i>')
+const NAMED_HTML_ENTITIES: Record<string, string> = { amp: '&', apos: "'", gt: '>', lt: '<', nbsp: ' ', quot: '"' }
+
+function decodeHtmlText(text: string): string {
+  return text.replace(/&(#(?:x[0-9a-f]+|\d+)|[a-z]+);/gi, (entity, name: string) => {
+    if (name[0] !== '#') return NAMED_HTML_ENTITIES[name.toLowerCase()] ?? entity
+    const hex = name[1]?.toLowerCase() === 'x'
+    const point = Number.parseInt(name.slice(hex ? 2 : 1), hex ? 16 : 10)
+    if (!Number.isInteger(point) || point < 0 || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff)) return entity
+    return String.fromCodePoint(point)
+  })
 }
 
-function inlineToHtml(text: string): string {
-  // Odd indexes are inline code spans; they stay literal.
-  return text.split(/`([^`\n]+)`/).map((part, n) => (n % 2 ? `<code>${escapeHtml(part)}</code>` : formatEscaped(escapeHtml(part)))).join('')
+function plainHtmlText(html: string): string {
+  return decodeHtmlText(html
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<\/(?:p|label|legend|li|div|h[1-6])\s*>/gi, ' ')
+    .replace(/<[^>]*>/g, ' '))
+    .replace(/\s+/g, ' ')
+    .trim()
 }
 
-/**
- * Converts the markdown agents write into Telegram's HTML subset. Crossing markup can still yield HTML Telegram
- * rejects; TelegramFront resends such messages as plain text.
- */
-export function mdToTelegramHtml(text: string): string {
-  const out: string[] = []
-  const fence = /```[^\n]*\n([\s\S]*?)(?:\n```|$)/g
-  let last = 0
-  for (let m = fence.exec(text); m; m = fence.exec(text)) {
-    out.push(inlineToHtml(text.slice(last, m.index)))
-    out.push(`<pre>${escapeHtml(m[1] ?? '')}</pre>`)
-    last = fence.lastIndex
+function attribute(tag: string, name: string): string {
+  const match = tag.match(new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i'))
+  return match?.[1] ?? match?.[2] ?? match?.[3] ?? ''
+}
+
+function askDescription(html: string): string {
+  const outsideFieldsets = html.replace(/<fieldset\b[^>]*>[\s\S]*?<\/fieldset>/gi, '')
+  const paragraph = outsideFieldsets.match(/<p\b[^>]*>([\s\S]*?)<\/p>/i)?.[1]
+  const paragraphText = paragraph ? plainHtmlText(paragraph) : ''
+  if (paragraphText) return truncate(paragraphText, 160)
+
+  const control = /<(input|textarea|select)\b[^>]*>/i.exec(html)
+  if (control) {
+    const before = html.slice(0, control.index)
+    const lowerBefore = before.toLowerCase()
+    const fieldsetStart = lowerBefore.lastIndexOf('<fieldset')
+    const fieldsetEnd = lowerBefore.lastIndexOf('</fieldset>')
+    if (fieldsetStart > fieldsetEnd) {
+      const fieldset = html.slice(fieldsetStart, control.index)
+      const legend = fieldset.match(/<legend\b[^>]*>([\s\S]*?)<\/legend>/i)?.[1]
+      if (legend) return truncate(plainHtmlText(legend), 160)
+    }
+
+    const labelStart = lowerBefore.lastIndexOf('<label')
+    const labelEnd = lowerBefore.lastIndexOf('</label>')
+    const label = labelStart > labelEnd ? html.slice(labelStart, control.index).replace(/^<label\b[^>]*>/i, '') : ''
+    const labelText = plainHtmlText(label)
+    const type = attribute(control[0], 'type').toLowerCase()
+    if (type === 'radio' || type === 'checkbox') return truncate(attribute(control[0], 'name') || labelText || 'Question', 160)
+    return truncate(labelText || attribute(control[0], 'name') || 'Question', 160)
   }
-  out.push(inlineToHtml(text.slice(last)))
-  return out.join('')
+
+  const label = html.match(/<label\b[^>]*>([\s\S]*?)<\/label>/i)?.[1]
+  return truncate(plainHtmlText(label ?? '') || 'Question', 160)
 }
 
-/** Strips Telegram HTML back to readable plain text (used when Telegram refuses to parse a message). */
+export function needsYouText(rec: SessionRecord): string | null {
+  const request = rec.requests.values().next().value
+  if (request) {
+    const payload = request.payload
+    const text = payload.kind === 'plan' ? `Review plan: ${payload.title}` : askDescription(payload.html)
+    return truncate(redact(text.replace(/\s+/g, ' ').trim()), 160)
+  }
+  const toolName = rec.approvals.values().next().value
+  if (toolName) return redact(`Approve ${toolName} on the Mac`).replace(/\s+/g, ' ').trim()
+  return null
+}
+
+/** Strips Telegram HTML back to readable plain text after Telegram rejects a card. */
 export function htmlToPlain(html: string): string {
   return html.replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
-}
-
-/** HTML for the notifying turn-done message. */
-export function turnDoneText(title: string, ev: TurnDone): string {
-  const body = ev.summary.trim() ? mdToTelegramHtml(redact(ev.summary)) : '<i>(no text reply)</i>'
-  return `✅ <b>${escapeHtml(title)}</b> · turn done · ${formatDuration(ev.durationMs)} · ${formatCost(ev.costUsd)}\n\n${body}`
-}
-
-const RECAP_TURNS = 5
-const RECAP_LIMIT = 4000
-
-/**
- * HTML recap of the last few turns (your prompt plus the agent's final reply), or null when there is nothing to show.
- * Tool lines are left out: the full transcript lives in the Mini App.
- */
-export function historyRecapText(title: string, items: HistoryItem[]): string | null {
-  const turns: { prompt: string; reply: string }[] = []
-  for (const item of items) {
-    if (item.kind === 'user') turns.push({ prompt: item.text, reply: '' })
-    else if (item.kind === 'assistant' && turns.length > 0) turns[turns.length - 1]!.reply = item.text
-  }
-  if (turns.length === 0) return null
-  const render = (t: { prompt: string; reply: string }) =>
-    `❯ <b>${escapeHtml(redact(truncate(t.prompt.replace(/\s+/g, ' '), 300)))}</b>\n${t.reply ? mdToTelegramHtml(redact(truncate(t.reply, 600))) : '<i>(no reply)</i>'}`
-  let shown = turns.slice(-RECAP_TURNS)
-  const build = () => {
-    const head = `📜 <b>${escapeHtml(title)}</b> · ${shown.length === turns.length ? 'earlier in this session' : `last ${shown.length} of ${turns.length} turns`}`
-    return `${head}\n\n${shown.map(render).join('\n\n')}`
-  }
-  let text = build()
-  while (text.length > RECAP_LIMIT && shown.length > 1) {
-    shown = shown.slice(1)
-    text = build()
-  }
-  return text
 }

@@ -11,13 +11,27 @@ class FakeTextNode extends FakeNode {
   get textContent(): string { return this.text }
 }
 
+class FakeStyle {
+  readonly values = new Map<string, string>()
+  height = ''
+  setProperty(name: string, value: string): void { this.values.set(name, value) }
+}
+
 class FakeElement extends FakeNode {
-  readonly children: FakeNode[] = []
-  readonly listeners = new Map<string, ((event: { currentTarget: FakeElement; target: FakeElement }) => void)[]>()
-  readonly attrs = new Map<string, string>()
   className = ''
+  readonly children: FakeNode[] = []
+  readonly listeners = new Map<string, ((event: { currentTarget: FakeElement; target: FakeElement; preventDefault(): void }) => void)[]>()
+  readonly attrs = new Map<string, string>()
+  readonly dataset: Record<string, string> = {}
+  readonly style = new FakeStyle()
   value = ''
+  placeholder = ''
   checked = false
+  open = false
+  hidden = false
+  disabled = false
+  scrollHeight = 5000
+  scrollTop = 0
   replaceCount = 0
 
   constructor(readonly tagName: string) { super() }
@@ -25,65 +39,139 @@ class FakeElement extends FakeNode {
   setAttribute(name: string, value: string): void {
     this.attrs.set(name, value)
     if (name === 'value') this.value = value
+    if (name === 'placeholder') this.placeholder = value
     if (name === 'checked') this.checked = true
+    if (name === 'disabled') this.disabled = true
+    if (name === 'open') this.open = true
+    if (name.startsWith('data-')) this.dataset[name.slice(5).replace(/-([a-z])/g, (_m, c: string) => c.toUpperCase())] = value
   }
 
-  addEventListener(name: string, fn: (event: { currentTarget: FakeElement; target: FakeElement }) => void): void {
+  addEventListener(name: string, fn: (event: { currentTarget: FakeElement; target: FakeElement; preventDefault(): void }) => void): void {
     const listeners = this.listeners.get(name) ?? []
     listeners.push(fn)
     this.listeners.set(name, listeners)
   }
 
   append(node: FakeNode): void {
+    if (node.parentNode) {
+      const siblings = node.parentNode.children
+      const index = siblings.indexOf(node)
+      if (index >= 0) siblings.splice(index, 1)
+    }
     node.parentNode = this
     this.children.push(node)
   }
 
+  insertBefore(node: FakeNode, before: FakeNode | null): void {
+    if (node.parentNode) {
+      const siblings = node.parentNode.children
+      const index = siblings.indexOf(node)
+      if (index >= 0) siblings.splice(index, 1)
+    }
+    node.parentNode = this
+    const at = before ? this.children.indexOf(before) : -1
+    if (at < 0) this.children.push(node)
+    else this.children.splice(at, 0, node)
+  }
+
+  replaceWith(node: FakeNode): void {
+    const parent = this.parentNode
+    if (!parent) return
+    const index = parent.children.indexOf(this)
+    if (node.parentNode) {
+      const siblings = node.parentNode.children
+      const oldIndex = siblings.indexOf(node)
+      if (oldIndex >= 0) siblings.splice(oldIndex, 1)
+    }
+    node.parentNode = parent
+    parent.children[index] = node
+    this.parentNode = null
+  }
+
+  remove(): void {
+    if (!this.parentNode) return
+    const siblings = this.parentNode.children
+    const index = siblings.indexOf(this)
+    if (index >= 0) siblings.splice(index, 1)
+    this.parentNode = null
+  }
+
   replaceChildren(...nodes: FakeNode[]): void {
     this.replaceCount++
+    for (const child of this.children) child.parentNode = null
     this.children.length = 0
     for (const node of nodes) this.append(node)
   }
 
   contains(node: FakeNode | null): boolean {
-    if (node === this) return true
+    if (this === node) return true
     return this.children.some(child => child === node || child instanceof FakeElement && child.contains(node))
   }
+
   get textContent(): string {
     return this.children.map(child => child instanceof FakeTextNode ? child.text : child instanceof FakeElement ? child.textContent : '').join('')
   }
 
   set textContent(text: string) {
+    for (const child of this.children) child.parentNode = null
     this.children.length = 0
-    this.append(new FakeTextNode(text))
+    if (text) this.append(new FakeTextNode(text))
   }
 }
 
 const appSource = readFileSync(new URL('../../src/miniapp/app.js', import.meta.url), 'utf8')
 const exposedSource = appSource.replace(/\nrefresh\(\)\s*$/, '\nglobalThis.__test = { open, refresh, state }; globalThis.__initialRefresh = refresh()')
 
-function harness(detail: Record<string, unknown>, routes: Record<string, unknown> = {}) {
+function harness(detail: Record<string, unknown>, routes: Record<string, unknown> = {}, search = '') {
   const root = new FakeElement('div')
   const body = new FakeElement('body')
   const toast = new FakeElement('div')
-  const scroller = { scrollHeight: 5000, scrollTop: 0 }
-  const scrolls: number[] = []
+  const documentElement = new FakeElement('html')
   const fetched: string[] = []
+  const viewportListeners = new Map<string, (() => void)[]>()
+  let disabledVerticalSwipes = false
+  const visualViewport = {
+    height: 844,
+    addEventListener: (name: string, fn: () => void) => {
+      const listeners = viewportListeners.get(name) ?? []
+      listeners.push(fn)
+      viewportListeners.set(name, listeners)
+    },
+  }
   const document = {
     visibilityState: 'visible',
     activeElement: body as FakeElement,
-    scrollingElement: scroller,
+    scrollingElement: null,
+    documentElement,
     getElementById: (id: string) => id === 'app' ? root : toast,
     createElement: (tag: string) => new FakeElement(tag),
     createTextNode: (text: string) => new FakeTextNode(text),
   }
+  const telegram = {
+    initData: '',
+    initDataUnsafe: {},
+    ready: () => {},
+    expand: () => {},
+    disableVerticalSwipes: () => { disabledVerticalSwipes = true },
+    setHeaderColor: () => {},
+    setBackgroundColor: () => {},
+    setBottomBarColor: () => {},
+    onEvent: () => {},
+    BackButton: { show: () => {}, hide: () => {}, onClick: () => {} },
+  }
   const context: Record<string, any> = {
-    window: { innerHeight: 800, scrollTo: (_x: number, y: number) => { scrolls.push(y); scroller.scrollTop = y } },
+    window: { innerHeight: 844, visualViewport, Telegram: { WebApp: telegram } },
+    location: { search },
     document,
     Node: FakeNode,
+    URLSearchParams,
+    CSS: { escape: (value: string) => value },
+    prompt: () => null,
+    confirm: () => false,
     fetch: async (path: string) => {
       fetched.push(path)
-      return { ok: true, json: async () => path in routes ? routes[path] : path === '/api/sessions' ? { sessions: [], target: null } : detail }
+      const route = path in routes ? routes[path] : routes[path.split('?')[0]!]
+      return { ok: true, json: async () => route ?? (path === '/api/sessions' ? { sessions: [], target: null } : detail) }
     },
     setInterval: () => 1,
     clearTimeout: () => {},
@@ -93,7 +181,16 @@ function harness(detail: Record<string, unknown>, routes: Record<string, unknown
     console,
   }
   runInNewContext(exposedSource, context)
-  return { root, body, document, scroller, scrolls, fetched, app: context.__test as { open(id: string): Promise<void>; refresh(): Promise<void>; state: Record<string, any> }, initialRefresh: context.__initialRefresh as Promise<void> }
+  return {
+    root, body, document, documentElement, viewportListeners, visualViewport, fetched,
+    get disabledVerticalSwipes() { return disabledVerticalSwipes },
+    get scroller() { return find(root, el => el.className.includes('scroller'))! },
+    async settleTools() {
+      for (let i = 0; i < 20 && context.__test.state.toolLoading.size; i++) await Promise.resolve()
+    },
+    app: context.__test as { open(id: string): Promise<void>; refresh(): Promise<void>; state: Record<string, any> },
+    initialRefresh: context.__initialRefresh as Promise<void>,
+  }
 }
 
 function find(root: FakeElement, predicate: (el: FakeElement) => boolean): FakeElement | undefined {
@@ -105,8 +202,18 @@ function find(root: FakeElement, predicate: (el: FakeElement) => boolean): FakeE
   }
 }
 
+function all(root: FakeElement, predicate: (el: FakeElement) => boolean): FakeElement[] {
+  const found: FakeElement[] = []
+  for (const child of root.children) {
+    if (!(child instanceof FakeElement)) continue
+    if (predicate(child)) found.push(child)
+    found.push(...all(child, predicate))
+  }
+  return found
+}
+
 function fire(el: FakeElement, event: string): void {
-  for (const listener of el.listeners.get(event) ?? []) listener({ currentTarget: el, target: el })
+  for (const listener of el.listeners.get(event) ?? []) listener({ currentTarget: el, target: el, preventDefault: () => {} })
 }
 
 const baseDetail = {
@@ -114,162 +221,238 @@ const baseDetail = {
   costUsd: 0, contextPercent: null, timeline: [], todos: [], approvals: [], requests: [], subagents: [], currentTool: null,
 }
 
-describe('Mini App markdown', () => {
-  test('agent text renders bold, code, lists, code blocks and links as elements, not raw markdown', async () => {
-    const text = '**Checks:**\n- The new test fails on the old code (`present`).\n- Full suite: 679 passed.\n\n```\nnpm test\n```\nSee [the MR](https://git.snpb.app/x/-/merge_requests/3).'
-    const h = harness({ ...baseDetail, timeline: [{ at: 1, kind: 'assistant', text }] })
+describe('Mini App chat', () => {
+  test('renders markdown as safe DOM elements', async () => {
+    const text = '**Checks:**\n- New test (`present`).\n- Full suite: 679 passed.\n\n```\nnpm test\n```\nSee [the MR](https://git.snpb.app/x/-/merge_requests/3).'
+    const h = harness({ ...baseDetail, timeline: [{ id: 1, at: 1, kind: 'assistant', text }] })
     await h.initialRefresh
     await h.app.open('s1')
-    const line = find(h.root, el => el.className.includes('assistant'))!
-    expect(find(line, el => el.tagName === 'strong')?.textContent).toBe('Checks:')
-    expect(find(line, el => el.tagName === 'ul')?.children.length).toBe(2)
-    expect(find(line, el => el.tagName === 'code' && el.textContent === 'present')).toBeDefined()
-    expect(find(line, el => el.tagName === 'pre')?.textContent).toBe('npm test')
-    expect(find(line, el => el.tagName === 'a')?.attrs.get('href')).toBe('https://git.snpb.app/x/-/merge_requests/3')
-    expect(line.textContent).not.toContain('**')
+    const msg = find(h.root, el => el.className.includes('msg agent'))!
+    expect(find(msg, el => el.tagName === 'strong')?.textContent).toBe('Checks:')
+    expect(find(msg, el => el.tagName === 'ul')?.children.length).toBe(2)
+    expect(find(msg, el => el.tagName === 'code' && el.textContent === 'present')).toBeDefined()
+    expect(find(msg, el => el.tagName === 'pre')?.textContent).toBe('npm test')
+    expect(find(msg, el => el.tagName === 'a')?.attrs.get('href')).toBe('https://git.snpb.app/x/-/merge_requests/3')
+    expect(msg.textContent).not.toContain('**')
+    expect(appSource).not.toContain('innerHTML')
   })
 
-  test('tool lines show the tool name and its argument separately', async () => {
-    const h = harness({ ...baseDetail, timeline: [{ at: 1, kind: 'tool', text: 'eval Close preview tab' }] })
+  test('renders a prompt bubble and status-aware quick chips', async () => {
+    let detail = { ...baseDetail, timeline: [{ id: 1, at: 1, kind: 'user', text: 'show two options' }] }
+    const routes: Record<string, unknown> = { '/api/sessions/s1': detail }
+    const h = harness(detail, routes)
     await h.initialRefresh
     await h.app.open('s1')
-    expect(find(h.root, el => el.className === 'tool-name')?.textContent).toBe('eval')
-    expect(find(h.root, el => el.className === 'tool-arg')?.textContent).toBe('Close preview tab')
-  })
-})
-
-// Zero-delay yield: lets the Mini App's fire-and-forget loadTool() fetch settle; not a duration guess.
-const tick = () => Bun.sleep(0)
-
-describe('Mini App tool calls', () => {
-  const toolDetail = { ...baseDetail, timeline: [{ id: 7, at: 1, kind: 'tool', text: 'bash ls -la', hasBody: true }] }
-  const ITEM = '/api/sessions/s1/items/7'
-
-  test('an image returned by a tool is shown as an image', async () => {
-    const h = harness(toolDetail, { [ITEM]: { detail: '{ "path": "/tmp/a.png" }', output: 'Read image file [image/png]', images: [{ mimeType: 'image/png', data: 'iVBO' }, { mimeType: 'image/svg+xml', data: 'PHN2' }], isError: false } })
-    await h.initialRefresh
-    await h.app.open('s1')
-    const details = find(h.root, el => el.tagName === 'details')! as FakeElement & { open?: boolean }
-    details.open = true
-    fire(details, 'toggle')
-    await tick()
-    const imgs: FakeElement[] = []
-    const walk = (el: FakeElement) => { for (const c of el.children) if (c instanceof FakeElement) { if (c.tagName === 'img') imgs.push(c); walk(c) } }
-    walk(h.root)
-    expect(imgs.map(i => i.attrs.get('src'))).toEqual(['data:image/png;base64,iVBO'])
-  })
-
-  test('expanding a call shows the call and its output, and it stays expanded across refreshes', async () => {
-    const h = harness(toolDetail, { [ITEM]: { detail: 'ls -la', output: 'a\nb', isError: false } })
-    await h.initialRefresh
-    await h.app.open('s1')
-    const details = find(h.root, el => el.tagName === 'details')! as FakeElement & { open?: boolean }
-    details.open = true
-    fire(details, 'toggle')
-    await tick()
-    expect(find(h.root, el => el.className === 'tool-call')?.textContent).toBe('ls -la')
-    expect(find(h.root, el => el.className === 'tool-out')?.textContent).toBe('a\nb')
-
+    expect(find(h.root, el => el.className === 'msg user')?.textContent).toContain('show two options')
+    expect(all(h.root, el => el.className.split(' ').includes('chip')).map(el => el.dataset.k)).toEqual(['model', 'compact', 'mode'])
+    detail = { ...detail, status: 'working' }
+    routes['/api/sessions/s1'] = detail
     await h.app.refresh()
-    const again = find(h.root, el => el.tagName === 'details')!
-    expect(again.attrs.has('open')).toBe(true)
-    expect(find(again, el => el.className === 'tool-out')?.textContent).toBe('a\nb')
-    expect(h.fetched.filter(p => p === ITEM)).toHaveLength(1)
+    expect(all(h.root, el => el.className.split(' ').includes('chip')).map(el => el.dataset.k)).toEqual(['stop', 'model', 'compact', 'mode'])
   })
 
-  test('a call expanded while running picks up its output on the next refresh', async () => {
-    const routes: Record<string, unknown> = { [ITEM]: { detail: 'ls -la', output: '', isError: false } }
-    const h = harness({ ...toolDetail, status: 'working' }, routes)
+  test('renders tool arguments separately and loads images lazily', async () => {
+    const detail = { ...baseDetail, timeline: [{ id: 7, at: 1, kind: 'tool', text: 'bash ls -la', hasBody: true }] }
+    const item = '/api/sessions/s1/items/7'
+    const h = harness(detail, { [item]: {
+      detail: 'ls -la', output: 'Read image file [image/png]',
+      images: [{ mimeType: 'image/png', data: 'iVBO' }, { mimeType: 'image/svg+xml', data: 'PHN2' }], isError: false,
+    } })
     await h.initialRefresh
     await h.app.open('s1')
-    const details = find(h.root, el => el.tagName === 'details')! as FakeElement & { open?: boolean }
+    expect(find(h.root, el => el.className === 'tool-name')?.textContent).toBe('bash')
+    expect(find(h.root, el => el.className === 'tool-arg')?.textContent).toBe('ls -la')
+    const details = find(h.root, el => el.tagName === 'details')!
     details.open = true
     fire(details, 'toggle')
-    await tick()
-    expect(find(h.root, el => el.className === 'tool-empty')?.textContent).toBe('running…')
-    routes[ITEM] = { detail: 'ls -la', output: 'done', isError: false }
+    await h.settleTools()
+    expect(all(h.root, el => el.tagName === 'img').map(el => el.attrs.get('src'))).toEqual(['data:image/png;base64,iVBO'])
+    expect(h.fetched.filter(path => path === item)).toHaveLength(1)
+  })
+
+  test('keeps expanded tools open across polls and refreshes output after a running call finishes', async () => {
+    const item = '/api/sessions/s1/items/7'
+    const routes: Record<string, unknown> = { [item]: { detail: 'ls -la', output: '', isError: false } }
+    const detail = { ...baseDetail, status: 'working', timeline: [{ id: 7, at: 1, kind: 'tool', text: 'bash ls -la', hasBody: true }] }
+    const h = harness(detail, routes)
+    await h.initialRefresh
+    await h.app.open('s1')
+    const details = find(h.root, el => el.tagName === 'details')!
+    const row = details.parentNode!
+    details.open = true
+    fire(details, 'toggle')
+    await h.settleTools()
+    expect(find(h.root, el => el.className.includes('msg tool'))).toBe(row)
+    expect(find(h.root, el => el.className === 'tool-empty')?.textContent).toBe('Running…')
+    routes[item] = { detail: 'ls -la', output: 'done', isError: false }
     await h.app.refresh()
-    await tick()
+    await h.settleTools()
+    expect(find(h.root, el => el.tagName === 'details')?.open).toBe(true)
     expect(find(h.root, el => el.className === 'tool-out')?.textContent).toBe('done')
   })
 })
 
-describe('Mini App scrolling', () => {
-  test('opening a session jumps to the end of the transcript', async () => {
-    const h = harness({ ...baseDetail, timeline: [{ id: 1, at: 1, kind: 'assistant', text: 'hi' }] })
+describe('Mini App home and navigation', () => {
+  test('sorts needs-you sessions first and shows needsYou and lastSummary', async () => {
+    const routes = { '/api/sessions': { target: null, sessions: [
+      { sessionId: 'idle', title: 'Idle session', status: 'idle', lastActivity: 1, needsYou: null, lastSummary: 'Finished an update' },
+      { sessionId: 'ask', title: 'Waiting session', status: 'waiting', lastActivity: 2, needsYou: 'Which header layout?', lastSummary: '' },
+    ] } }
+    const h = harness(baseDetail, routes)
     await h.initialRefresh
-    await h.app.open('s1')
-    expect(h.scrolls.at(-1)).toBe(5000)
+    const cards = all(h.root, el => el.className.includes('sess-card'))
+    expect(cards.map(card => card.dataset.id)).toEqual(['ask', 'idle'])
+    expect(cards[0]?.className).toContain('need')
+    expect(cards[0]?.textContent).toContain('Needs you · Which header layout?')
+    expect(cards[1]?.textContent).toContain('Finished an update')
   })
 
-  test('a refresh follows new output only while you are at the end', async () => {
-    const h = harness({ ...baseDetail, timeline: [{ id: 1, at: 1, kind: 'assistant', text: 'hi' }] })
-    await h.initialRefresh
-    await h.app.open('s1')
-    const before = h.scrolls.length
-    h.scroller.scrollTop = 1000
-    await h.app.refresh()
-    expect(h.scrolls.length).toBe(before)
-    h.scroller.scrollTop = 4200
-    await h.app.refresh()
-    expect(h.scrolls.length).toBe(before + 1)
+  test('opens the session named by ?s and retains API target fallback', async () => {
+    const session = { sessionId: 's1', title: 'linked', status: 'idle', lastActivity: 1 }
+    const routes = { '/api/sessions': { sessions: [session], target: null } }
+    const linked = harness({ ...baseDetail, title: 'linked' }, routes, '?s=s1')
+    await linked.initialRefresh
+    expect(linked.app.state.sessionId).toBe('s1')
+    expect(find(linked.root, el => el.className === 'chat')).toBeDefined()
+
+    const targeted = harness({ ...baseDetail, title: 'linked' }, { '/api/sessions': { sessions: [session], target: 's1' } })
+    await targeted.initialRefresh
+    expect(targeted.app.state.sessionId).toBe('s1')
   })
 })
 
-describe('Mini App polling', () => {
-  test('keeps a focused draft in place and restores an unfocused draft after redraw', async () => {
+describe('Mini App polling and composer', () => {
+  test('keeps composer identity and draft during polling', async () => {
     const h = harness(baseDetail)
     await h.initialRefresh
     await h.app.open('s1')
-    const input = find(h.root, el => el.tagName === 'textarea' && !!el.parentNode && el.parentNode.className === 'composer')!
+    const input = find(h.root, el => el.tagName === 'textarea' && el.parentNode?.className === 'composer')!
     input.value = 'keep this draft'
-    h.document.activeElement = input
     fire(input, 'input')
-
     await h.app.refresh()
     expect(find(h.root, el => el.tagName === 'textarea' && el.parentNode?.className === 'composer')).toBe(input)
     expect(input.value).toBe('keep this draft')
-
-    h.document.activeElement = h.body
     await h.app.refresh()
-    const redrawn = find(h.root, el => el.tagName === 'textarea' && el.parentNode?.className === 'composer')!
-    expect(redrawn).not.toBe(input)
-    expect(redrawn.value).toBe('keep this draft')
+    expect(find(h.root, el => el.tagName === 'textarea' && el.parentNode?.className === 'composer')).toBe(input)
   })
 
-  test('does not replace an ask form after it has been touched', async () => {
-    const detail = {
-      ...baseDetail,
-      requests: [{ requestId: 'q1', kind: 'ask', form: { intro: [], fields: [{ name: 'answer', kind: 'text', label: 'Answer', options: [], value: '', required: false }] } }],
-    }
+  test('does not replace a touched ask form', async () => {
+    const detail = { ...baseDetail, requests: [{
+      requestId: 'q1', kind: 'ask',
+      form: { intro: [], fields: [{ name: 'answer', kind: 'text', label: 'Answer', options: [], value: '', required: false }] },
+    }] }
     const h = harness(detail)
     await h.initialRefresh
     await h.app.open('s1')
     const form = find(h.root, el => el.tagName === 'form')!
     const input = find(form, el => el.tagName === 'input')!
     input.value = 'keep my answer'
-    h.document.activeElement = input
     fire(form, 'input')
-    h.document.activeElement = h.body
-
     await h.app.refresh()
-
     expect(find(h.root, el => el.tagName === 'form')).toBe(form)
     expect(find(form, el => el.tagName === 'input')?.value).toBe('keep my answer')
   })
-  test('shows collapsible tool items and context tokens in Info', async () => {
+  test('keeps plan review content and choices visible', async () => {
     const h = harness({
       ...baseDetail,
-      tokens: 1234,
-      contextWindow: 8192,
-      timeline: [{ at: 1, kind: 'tool', text: 'bash echo full command output' }],
+      requests: [{
+        requestId: 'plan-1', kind: 'plan', title: 'Header refresh',
+        planContent: '### Steps\n- Keep the logo left\n- Reduce the header height',
+        choices: [{ id: 'execute', label: 'Run plan' }, { id: 'refine', label: 'Give feedback' }],
+      }],
     })
     await h.initialRefresh
     await h.app.open('s1')
+    expect(h.root.textContent).toContain('Review plan · Header refresh')
+    expect(h.root.textContent).toContain('Reduce the header height')
+    expect(find(h.root, el => el.textContent === 'Run plan')).toBeDefined()
+  })
 
+  test('keeps the stale-session banner actionable', async () => {
+    const h = harness({ ...baseDetail, stale: true })
+    await h.initialRefresh
+    await h.app.open('s1')
+    expect(find(h.root, el => el.className === 'stale-banner')?.textContent).toContain('run omp -r')
+  })
+
+  test('shows tool calls and session context in the info sheet', async () => {
+    const h = harness({
+      ...baseDetail, tokens: 1234, contextWindow: 8192,
+      todos: [{ tasks: [{ status: 'in_progress', content: 'Ship the UI' }] }],
+      subagents: [{ id: 'agent-1', model: 'm', status: 'running', activity: 'checking tests', timeline: [] }],
+      timeline: [{ id: 1, at: 1, kind: 'tool', text: 'bash echo full command output' }],
+    })
+    await h.initialRefresh
+    await h.app.open('s1')
     expect(find(h.root, el => el.tagName === 'details')).toBeDefined()
-    h.app.state.tab = 'info'
-    await h.app.refresh()
+    fire(find(h.root, el => el.className.includes('info'))!, 'click')
     expect(h.root.textContent).toContain('Tokens: 1234 / 8192')
+    expect(h.root.textContent).toContain('Ship the UI')
+    expect(h.root.textContent).toContain('agent-1')
+  })
+
+  test('appends new messages without recreating the composer and polls by rev', async () => {
+    let response: Record<string, unknown> = { ...baseDetail, rev: 3, timeline: [{ id: 1, at: 1, kind: 'assistant', text: '**first**' }] }
+    const routes: Record<string, unknown> = { '/api/sessions/s1': response }
+    const h = harness(baseDetail, routes)
+    await h.initialRefresh
+    await h.app.open('s1')
+    const input = find(h.root, el => el.tagName === 'textarea' && el.parentNode?.className === 'composer')
+    const chat = find(h.root, el => el.className === 'chat')!
+    const first = find(chat, el => el.className.includes('msg'))
+    response = { ...baseDetail, rev: 4, timeline: [
+      { id: 1, at: 1, kind: 'assistant', text: '**first**' },
+      { id: 2, at: 2, kind: 'user', text: 'new prompt' },
+    ] }
+    routes['/api/sessions/s1'] = response
+    await h.app.refresh()
+    const messages = chat.children.filter(node => node instanceof FakeElement && node.className.includes('msg')) as FakeElement[]
+    expect(find(h.root, el => el.tagName === 'textarea' && el.parentNode?.className === 'composer')).toBe(input)
+    expect(messages).toHaveLength(2)
+    expect(messages[0]).toBe(first)
+    expect(messages[1]?.textContent).toContain('new prompt')
+    expect(h.fetched.some(path => path.includes('/api/sessions/s1?since=3'))).toBe(true)
+  })
+
+  test('an unchanged response does not mutate the chat', async () => {
+    const detail = { ...baseDetail, rev: 8, timeline: [{ id: 1, at: 1, kind: 'assistant', text: 'same' }] }
+    const h = harness(detail, { '/api/sessions/s1?since=8': { unchanged: true, rev: 8 } })
+    await h.initialRefresh
+    await h.app.open('s1')
+    const chat = find(h.root, el => el.className === 'chat')!
+    const nodes = [...chat.children]
+    const replaces = chat.replaceCount
+    await h.app.refresh()
+    expect(chat.children).toEqual(nodes)
+    expect(chat.replaceCount).toBe(replaces)
+  })
+
+  test('sets viewport height and disables vertical swipes', async () => {
+    const h = harness(baseDetail)
+    await h.initialRefresh
+    expect(h.documentElement.style.values.get('--vh')).toBe('844px')
+    expect(h.disabledVerticalSwipes).toBe(true)
+    h.visualViewport.height = 390
+    h.viewportListeners.get('resize')?.forEach(fn => fn())
+    expect(h.documentElement.style.values.get('--vh')).toBe('390px')
+  })
+})
+
+describe('Mini App scroll following', () => {
+  test('opens at the end and follows only new output when already near the end', async () => {
+    let detail = { ...baseDetail, timeline: [{ id: 1, at: 1, kind: 'assistant', text: 'hi' }] }
+    const routes: Record<string, unknown> = { '/api/sessions/s1': detail }
+    const h = harness(detail, routes)
+    await h.initialRefresh
+    await h.app.open('s1')
+    expect(h.scroller.scrollTop).toBe(h.scroller.scrollHeight)
+    h.scroller.scrollTop = 1000
+    await h.app.refresh()
+    expect(h.scroller.scrollTop).toBe(1000)
+    h.scroller.scrollTop = h.scroller.scrollHeight - 40
+    detail = { ...detail, timeline: [...detail.timeline, { id: 2, at: 2, kind: 'assistant', text: 'new output' }] }
+    routes['/api/sessions/s1'] = detail
+    await h.app.refresh()
+    expect(h.scroller.scrollTop).toBe(h.scroller.scrollHeight)
   })
 })

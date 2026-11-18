@@ -45,12 +45,37 @@ describe('Mini App API', () => {
     expect(res.status).toBe(401)
   })
 
-  test('lists sessions with target and status', async () => {
-    const { req } = setup()
+  test('lists sessions with target, status, summary, and needs-you text', async () => {
+    const { req, registry } = setup()
+    registry.setSummary('s1', 'Finished work')
     const body = await (await req('/api/sessions')).json()
     expect(body.target).toBe('s1')
-    expect(body.sessions).toMatchObject([{ sessionId: 's1', project: 'jange', status: 'waiting', model: 'a/opus' }])
+    expect(body.sessions).toMatchObject([{
+      sessionId: 's1',
+      project: 'jange',
+      status: 'waiting',
+      model: 'a/opus',
+      lastSummary: 'Finished work',
+      needsYou: 'Name',
+    }])
   })
+  test('session detail supports rev/since polling and marks every fetch viewed', async () => {
+    const { req, registry } = setup()
+    const first = await (await req('/api/sessions/s1')).json()
+    expect(first.rev).toBeGreaterThan(0)
+    expect(registry.get('s1')?.viewedAt).toBe(5)
+
+    const unchanged = await (await req(`/api/sessions/s1?since=${first.rev}`)).json()
+    expect(unchanged).toEqual({ unchanged: true, rev: first.rev })
+    expect(registry.get('s1')?.viewedAt).toBe(5)
+
+    registry.applyEvent('s1', { kind: 'user_message', text: 'new prompt' })
+    const changed = await (await req(`/api/sessions/s1?since=${first.rev}`)).json()
+    expect(changed.rev).toBeGreaterThan(first.rev)
+    expect(changed.unchanged).toBeUndefined()
+    expect(changed.timeline.at(-1).text).toBe('new prompt')
+  })
+
 
   test('tool bodies stay out of the timeline and come back redacted from the item endpoint', async () => {
     const { req, registry } = setup()
@@ -140,5 +165,6 @@ describe('Mini App API', () => {
     expect(body.subagents[0].activity).toBe('bash token=[redacted]')
     expect(body.requests.find((r: { requestId: string }) => r.requestId === 'q2').form.fields[0].value).toBe('token=[redacted]')
   })
+
 
 })

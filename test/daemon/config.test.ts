@@ -46,3 +46,15 @@ test('loads summary settings from the environment with defaults', () => {
   }, home('TELEGRAM_BOT_TOKEN=t\nTELEGRAM_ALLOWED_USER_ID=1\n'))
   expect(customModel.summaryModel).toBe('sonnet')
 })
+test('OMP_BIN from the injected environment overrides the .env value', () => {
+  const c = loadConfig({
+    TELEGRAM_BOT_TOKEN: 't',
+    TELEGRAM_ALLOWED_USER_ID: '1',
+    OMP_BIN: '/custom/omp',
+  }, home('TELEGRAM_BOT_TOKEN=t\nTELEGRAM_ALLOWED_USER_ID=1\nOMP_BIN=/file/omp\n'))
+  expect(c.ompBin).toBe('/custom/omp')
+
+  const fromFile = loadConfig({}, home('TELEGRAM_BOT_TOKEN=t\nTELEGRAM_ALLOWED_USER_ID=1\nOMP_BIN=/file/omp\n'))
+  expect(fromFile.ompBin).toBe('/file/omp')
+})
+

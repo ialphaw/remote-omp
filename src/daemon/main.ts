@@ -1,14 +1,13 @@
 import { join } from 'node:path'
-import { remoteDir, socketPath } from '../protocol/paths'
+import { socketPath } from '../protocol/paths'
 import { loadConfig } from './config'
 import { Hub } from './hub'
 import { SessionRegistry } from './registry'
 import { startSocketServer } from './socketServer'
+import { Summarizer } from './summarize'
 import { BotApi } from './telegram/api'
 import { TelegramFront } from './telegram/front'
 import { pollUpdates } from './telegram/poller'
-import { EditThrottle } from './throttle'
-import { TopicStore } from './topics'
 import { createHandler } from './http/api'
 
 import { codeFingerprint } from '../protocol/build'
@@ -18,36 +17,28 @@ const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`)
 async function main() {
   const config = loadConfig()
   const api = new BotApi({ token: config.botToken })
-  const me = await api.call<{ username: string; has_topics_enabled?: boolean }>('getMe')
-  if (!me.has_topics_enabled) {
-    throw new Error(`@${me.username} has no private-chat topics. In @BotFather: /mybots → @${me.username} → Bot Settings → Threaded Mode → on. Then restart the daemon.`)
-  }
+  const me = await api.call<{ username: string }>('getMe')
   await api.call('setMyCommands', {
     scope: { type: 'chat', chat_id: config.allowedUserId },
-    commands: [
-      { command: 'stop', description: 'Stop the running turn' },
-      { command: 'compact', description: 'Compact context [focus]' },
-      { command: 'model', description: 'Switch model [name]' },
-      { command: 'think', description: 'Thinking level [level]' },
-      { command: 'plan', description: 'Plan mode [on|off]' },
-      { command: 'goal', description: 'Goal <objective>|pause|resume|drop' },
-      { command: 'loop', description: 'Loop mode [prompt] | off' },
-      { command: 'status', description: 'Session status' },
-      { command: 'remote_off', description: 'Turn remote off for this session' },
-      { command: 'sessions', description: 'List remote sessions' },
-    ],
+    commands: [{ command: 'sessions', description: 'List sessions' }],
   })
 
   const registry = new SessionRegistry()
+  const summarizer = new Summarizer({
+    model: config.summaryModel,
+    enabled: config.summaryEnabled,
+    bin: config.ompBin,
+    log,
+  })
+  let appUrl: string | null = null
   let menuTarget: string | null = null
   let hub: Hub | null = null
   const front = new TelegramFront({
     api,
     registry,
-    topics: new TopicStore(join(remoteDir(config.home), 'topics.json')),
-    throttle: new EditThrottle(),
     chatId: config.allowedUserId,
-    sendCommand: (id, c) => (hub ? hub.sendCommand(id, c) : Promise.resolve({ ok: false, error: 'daemon starting' })),
+    summarize: text => summarizer.summarize(text),
+    appUrl: () => appUrl,
     setMenuTarget: id => {
       menuTarget = id
     },
@@ -91,11 +82,14 @@ async function main() {
   log(`mini app on http://127.0.0.1:${http.port}`)
   const tunnel = watchTunnel({
     metricsPort: config.metricsPort,
-    onUrl: url => setMenuButton(api, config.allowedUserId, url),
+    onUrl: async url => {
+      appUrl = url
+      await setMenuButton(api, config.allowedUserId, url)
+    },
     log,
   })
   log(`tunnel command: ${tunnelCommand(config.httpPort, config.metricsPort)}`)
-  await pollUpdates(api, u => front.handleUpdate(u), stop.signal, log)
+  await pollUpdates(api, update => front.handleUpdate(update), stop.signal, log)
 }
 
 main().catch(err => {

@@ -11,6 +11,7 @@ export interface Config {
   home: string
   summaryModel: string
   summaryEnabled: boolean
+  ompBin: string
 }
 
 function parseEnvFile(file: string): Record<string, string> {
@@ -45,5 +46,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     home,
     summaryModel: get('REMOTE_OMP_SUMMARY_MODEL') ?? 'haiku',
     summaryEnabled: get('REMOTE_OMP_SUMMARY') !== 'off',
+    ompBin: get('OMP_BIN') ?? Bun.which('omp', {
+      PATH: [process.env.PATH, '/opt/homebrew/bin', '/usr/local/bin', `${home}/.bun/bin`, `${home}/.local/bin`].filter(Boolean).join(':'),
+    }) ?? 'omp',
   }
 }
