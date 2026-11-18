@@ -12,7 +12,7 @@ function fakeHost(overrides: Partial<Host> = {}) {
     abort: () => { calls.push(['abort']) },
     setModel: async s => { calls.push(['setModel', s]); return 'anthropic/haiku' },
     setThinking: l => { calls.push(['setThinking', l]) },
-    compact: f => { calls.push(['compact', f]) },
+    compact: async f => { calls.push(['compact', f]) },
     setMode: async r => { calls.push(['setMode', r]); return { ok: true, message: 'plan on' } },
     resolvePlan: (id, c, f) => { calls.push(['resolvePlan', id, c, f]); return true },
     listModels: () => ['a/x', 'b/y'],
@@ -72,6 +72,37 @@ describe('commands', () => {
     await c.handleCommand('e', { kind: 'remote_off' })
     expect(calls).toEqual([['abort'], ['setThinking', 'low'], ['compact', 'tests'], ['remoteOff']])
     expect(acks().find(a => a.type === 'ack' && a.commandId === 'd')).toMatchObject({ ok: true, data: { models: ['a/x', 'b/y'] } })
+  })
+})
+
+describe('compaction', () => {
+  test('a remote compact shows start at once and one end with the token change, even when OMP also emits session_compact', async () => {
+    let tokens = 188_000
+    let finish!: () => void
+    const { host } = fakeHost({ contextUsage: () => ({ contextPercent: tokens / 10_000, tokens }), compact: () => new Promise<void>(r => { finish = r }) })
+    const c = new RemoteController(host, send)
+    await c.handleCommand('c', { kind: 'compact' })
+    expect(acks().at(-1)).toMatchObject({ ok: true })
+    c.onCompaction('start') // session_before_compact from OMP
+    expect(events().filter(e => e.kind === 'compaction')).toEqual([{ kind: 'compaction', phase: 'start' }])
+    tokens = 41_000
+    c.onCompaction('end') // session_compact from OMP
+    finish()
+    await Promise.resolve()
+    expect(events().filter(e => e.kind === 'compaction')).toEqual([
+      { kind: 'compaction', phase: 'start' },
+      { kind: 'compaction', phase: 'end', tokensBefore: 188_000, tokensAfter: 41_000 },
+    ])
+    expect(events().at(-1)).toMatchObject({ kind: 'usage', usage: { tokens: 41_000 } })
+  })
+
+  test('a compact OMP refuses ends with the reason instead of silence', async () => {
+    const { host } = fakeHost({ compact: () => Promise.reject(new Error('Already compacted')) })
+    const c = new RemoteController(host, send)
+    await c.handleCommand('c', { kind: 'compact' })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(events().filter(e => e.kind === 'compaction').at(-1)).toEqual({ kind: 'compaction', phase: 'end', error: 'Already compacted' })
   })
 })
 

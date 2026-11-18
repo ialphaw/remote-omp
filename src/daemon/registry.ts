@@ -131,6 +131,7 @@ export class SessionRegistry {
     if (!rec) return undefined
     rec.connected = false
     rec.running = false
+    rec.compacting = false
     rec.currentTool = null
     rec.runStartedAt = null
     rec.requests.clear()
@@ -217,7 +218,9 @@ export class SessionRegistry {
         break
       case 'compaction':
         rec.compacting = ev.phase === 'start'
-        this.push(rec, { at: now, kind: 'notice', text: ev.phase === 'start' ? 'compacting…' : 'compacted' })
+        this.push(rec, ev.phase === 'start'
+          ? { at: now, kind: 'notice', text: 'Compacting context…' }
+          : { at: now, kind: 'notice', text: compactionResult(ev), isError: Boolean(ev.error) })
         break
       case 'turn_done':
         rec.running = false
@@ -278,4 +281,16 @@ export class SessionRegistry {
     rec.timeline.push({ ...item, id: ++rec.seq })
     if (rec.timeline.length > this.timelineMax) rec.timeline.splice(0, rec.timeline.length - this.timelineMax)
   }
+}
+
+const kTokens = (n: number) => `${Math.round(n / 1000)}K`
+
+function compactionResult(ev: { tokensBefore?: number; tokensAfter?: number; error?: string }): string {
+  if (ev.error) return `Compaction failed: ${ev.error}`
+  if (ev.tokensBefore && ev.tokensAfter !== undefined) {
+    // OMP can finish without shrinking anything (e.g. nothing old enough to summarise); say so instead of "compacted".
+    if (ev.tokensAfter >= ev.tokensBefore * 0.95) return `Compaction finished; context unchanged (${kTokens(ev.tokensAfter)})`
+    return `Compacted · ${kTokens(ev.tokensBefore)} → ${kTokens(ev.tokensAfter)}`
+  }
+  return 'Compacted'
 }

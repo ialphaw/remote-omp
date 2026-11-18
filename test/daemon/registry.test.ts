@@ -20,6 +20,20 @@ describe('SessionRegistry', () => {
     expect(again.timeline.map(t => t.text)).toEqual(['hi'])
   })
 
+  test('compaction shows progress, then the result: shrink, no change, or failure', () => {
+    const r = new SessionRegistry(() => 1)
+    const rec = r.connect(info)
+    const texts = () => rec.timeline.map(t => t.text)
+    r.applyEvent('s1', { kind: 'compaction', phase: 'start' })
+    expect(rec.compacting).toBe(true)
+    r.applyEvent('s1', { kind: 'compaction', phase: 'end', tokensBefore: 188_400, tokensAfter: 41_000 })
+    r.applyEvent('s1', { kind: 'compaction', phase: 'end', tokensBefore: 40_000, tokensAfter: 39_500 })
+    r.applyEvent('s1', { kind: 'compaction', phase: 'end', error: 'Already compacted' })
+    expect(rec.compacting).toBe(false)
+    expect(texts()).toEqual(['Compacting context…', 'Compacted · 188K → 41K', 'Compaction finished; context unchanged (40K)', 'Compaction failed: Already compacted'])
+    expect(rec.timeline.at(-1)?.isError).toBe(true)
+  })
+
   test('run lifecycle drives working/idle and current tool', () => {
     const r = new SessionRegistry(() => 5)
     const rec = r.connect(info)

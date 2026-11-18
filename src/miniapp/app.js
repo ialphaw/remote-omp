@@ -542,7 +542,7 @@ function patchChat(d) {
     state.chatOrder = ids
   }
 
-  const liveText = d.status === 'working' ? (d.currentTool ? `$ ${d.currentTool}` : 'Thinking…') : ''
+  const liveText = d.compacting ? 'Compacting context…' : d.status === 'working' ? (d.currentTool ? `$ ${d.currentTool}` : 'Thinking…') : ''
   if (liveText !== state.liveSignature) {
     state.liveSignature = liveText
     if (elements.liveNode) {

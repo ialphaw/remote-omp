@@ -24,7 +24,8 @@ export interface Host {
   abort(): void
   setModel(spec: string): Promise<string>
   setThinking(level: string): void
-  compact(focus?: string): void
+  /** Resolves when OMP finishes compacting; rejects when it refuses or fails. */
+  compact(focus?: string): Promise<void>
   setMode(request: Record<string, unknown>): Promise<{ ok: boolean; message?: string }>
   resolvePlan(reviewId: string, choice: string, feedback?: string): boolean
   listModels(): string[]
@@ -197,6 +198,8 @@ export class RemoteController {
   private readonly asks = new Map<string, PendingAsk>()
   private readonly plans = new Map<string, PendingPlan>()
   private readonly subagents = new Map<string, SubagentInfo>()
+  /** Context tokens when the current compaction started; null when none is running. */
+  private compactingFrom: number | null = null
 
   constructor(
     private readonly host: Host,
@@ -252,7 +255,12 @@ export class RemoteController {
         this.emitState()
         return { ok: true }
       case 'compact':
-        this.host.compact(c.focus)
+        // Acked right away (compaction can take minutes); progress and the outcome arrive as compaction events.
+        this.onCompaction('start')
+        this.host.compact(c.focus).then(
+          () => this.onCompaction('end'),
+          err => this.onCompaction('end', err instanceof Error ? err.message : String(err)),
+        )
         return { ok: true }
       case 'mode': {
         const r = await this.host.setMode(c.request)
@@ -344,8 +352,25 @@ export class RemoteController {
     this.event({ kind: 'approval_resolved', toolCallId: e.toolCallId, approved: e.approved })
   }
 
-  onCompaction(phase: 'start' | 'end'): void {
-    this.event({ kind: 'compaction', phase })
+  /**
+   * OMP reports compaction through several events (session_before_compact, session_compact, auto_compaction_*), and a
+   * remote compact also learns the outcome from its promise; repeats are ignored so the phone sees one start and one end.
+   */
+  onCompaction(phase: 'start' | 'end', error?: string): void {
+    if (phase === 'start') {
+      if (this.compactingFrom !== null) return
+      this.compactingFrom = this.host.contextUsage().tokens ?? 0
+      this.event({ kind: 'compaction', phase: 'start' })
+      return
+    }
+    if (this.compactingFrom === null) return
+    const usage = this.host.contextUsage()
+    const before = this.compactingFrom
+    this.compactingFrom = null
+    this.event(error
+      ? { kind: 'compaction', phase: 'end', error }
+      : { kind: 'compaction', phase: 'end', ...(before ? { tokensBefore: before } : {}), ...(usage.tokens !== undefined ? { tokensAfter: usage.tokens } : {}) })
+    this.event({ kind: 'usage', usage: { costUsd: this.sessionCost, ...usage } })
   }
 
   onError(message: string): void {

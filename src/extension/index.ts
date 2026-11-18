@@ -76,11 +76,9 @@ const host: Host = {
     return modelId(model)
   },
   setThinking: level => need().p.setThinkingLevel(level),
-  compact: focus => {
+  compact: async focus => {
     const { c } = need()
-    Promise.resolve(focus ? c.compact(focus) : c.compact()).catch(err =>
-      live()?.onError(`compact failed: ${err instanceof Error ? err.message : String(err)}`),
-    )
+    await (focus ? c.compact(focus) : c.compact())
   },
   setMode: async request => {
     const modes = need().c.sessionModes
@@ -234,6 +232,7 @@ export default function remoteOmp(pi: PiLike) {
   })
   pi.on('tool_approval_requested', (e, c) => main(c)?.onApprovalRequested({ toolCallId: String(e.toolCallId), toolName: String(e.toolName) }))
   pi.on('tool_approval_resolved', (e, c) => main(c)?.onApprovalResolved({ toolCallId: String(e.toolCallId), approved: e.approved === true }))
+  pi.on('session_before_compact', (_e, c) => { main(c)?.onCompaction('start') })
   pi.on('auto_compaction_start', (_e, c) => main(c)?.onCompaction('start'))
   pi.on('auto_compaction_end', (_e, c) => main(c)?.onCompaction('end'))
   pi.on('session_compact', (_e, c) => main(c)?.onCompaction('end'))

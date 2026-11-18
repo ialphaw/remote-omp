@@ -71,7 +71,8 @@ export type SessionEvent =
   | { kind: 'error'; message: string }
   | { kind: 'approval_waiting'; toolCallId: string; toolName: string }
   | { kind: 'approval_resolved'; toolCallId: string; approved: boolean }
-  | { kind: 'compaction'; phase: 'start' | 'end' }
+  /** `end` carries context tokens before/after when known, or `error` when the compaction failed. */
+  | { kind: 'compaction'; phase: 'start' | 'end'; tokensBefore?: number; tokensAfter?: number; error?: string }
   | { kind: 'subagent'; agent: SubagentInfo }
   | { kind: 'subagent_message'; id: string; text: string }
   | { kind: 'turn_done'; summary: string; fullText: string; costUsd: number; durationMs: number }
