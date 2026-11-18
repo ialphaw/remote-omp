@@ -171,6 +171,7 @@ function harness(detail: Record<string, unknown>, routes: Record<string, unknown
     fetch: async (path: string) => {
       fetched.push(path)
       const route = path in routes ? routes[path] : routes[path.split('?')[0]!]
+      if (route instanceof Error) throw route
       return { ok: true, json: async () => route ?? (path === '/api/sessions' ? { sessions: [], target: null } : detail) }
     },
     setInterval: () => 1,
@@ -182,7 +183,7 @@ function harness(detail: Record<string, unknown>, routes: Record<string, unknown
   }
   runInNewContext(exposedSource, context)
   return {
-    root, body, document, documentElement, viewportListeners, visualViewport, fetched,
+    root, body, document, documentElement, viewportListeners, visualViewport, fetched, toast,
     get disabledVerticalSwipes() { return disabledVerticalSwipes },
     get scroller() { return find(root, el => el.className.includes('scroller'))! },
     async settleTools() {
@@ -247,6 +248,9 @@ describe('Mini App chat', () => {
     expect(all(h.root, el => el.className.split(' ').includes('chip')).map(el => el.dataset.k)).toEqual(['model', 'compact', 'mode'])
     detail = { ...detail, status: 'working' }
     routes['/api/sessions/s1'] = detail
+    await h.app.refresh()
+    expect(all(h.root, el => el.className.split(' ').includes('chip')).map(el => el.dataset.k)).toEqual(['stop', 'model', 'compact', 'mode'])
+    routes['/api/sessions/s1'] = { ...detail, status: 'waiting' }
     await h.app.refresh()
     expect(all(h.root, el => el.className.split(' ').includes('chip')).map(el => el.dataset.k)).toEqual(['stop', 'model', 'compact', 'mode'])
   })
@@ -360,6 +364,18 @@ describe('Mini App polling and composer', () => {
     await h.app.open('s1')
     const empty = find(h.root, el => el.className.includes('chat-empty'))!
     expect(empty.textContent).toBe('No messages yet. Send a prompt below.')
+  })
+
+  test('a send that cannot reach the Mac says so instead of failing silently', async () => {
+    const h = harness(baseDetail, { '/api/sessions/s1/command': new TypeError('Failed to fetch') })
+    await h.initialRefresh
+    await h.app.open('s1')
+    const input = find(h.root, el => el.tagName === 'textarea' && el.parentNode?.className === 'composer')!
+    input.value = 'hello'
+    fire(input, 'input')
+    fire(find(h.root, el => el.className === 'send')!, 'click')
+    for (let i = 0; i < 5; i++) await Promise.resolve()
+    expect(h.toast.textContent).toBe('✗ cannot reach the Mac (connection lost?)')
   })
 
   test('does not replace a touched ask form', async () => {

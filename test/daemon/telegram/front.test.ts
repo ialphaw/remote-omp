@@ -104,11 +104,15 @@ describe('Telegram pager cards', () => {
     expect(calls).toEqual([])
   })
 
-  test('stale sessions get one silent restart card', async () => {
+  test('stale sessions get one silent restart card on /remote on, none on reconnects', async () => {
     const { front, registry } = setup()
     const rec = registry.connect(info)
     rec.stale = true
     await front.sessionConnected(rec)
+    await front.sessionEvent(rec, { kind: 'history', reason: 'reconnect', items: [] })
+    expect(calls).toEqual([])
+    await front.sessionEvent(rec, { kind: 'history', reason: 'remote_on', items: [] })
+    expect(calls).toHaveLength(1)
     expect(lastCall().params).toMatchObject({
       text: '⚠️ <b>jange</b> runs older remote-omp code. On the Mac: <code>omp -r</code>, then <code>/remote on</code>',
       parse_mode: 'HTML',

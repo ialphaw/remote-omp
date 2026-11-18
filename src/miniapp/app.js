@@ -44,14 +44,24 @@ function h(tag, attrs, ...children) {
   return el
 }
 
+const API_TIMEOUT_MS = 15_000
+
 async function api(path, body) {
-  const res = await fetch(path, {
-    method: body ? 'POST' : 'GET',
-    headers: { 'content-type': 'application/json', 'x-telegram-init-data': initData },
-    body: body ? JSON.stringify(body) : undefined,
-  })
+  // A dead tunnel can leave a request hanging with no error; time out so the user sees a failure instead of nothing.
+  const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(API_TIMEOUT_MS) : undefined
+  let res
+  try {
+    res = await fetch(path, {
+      method: body ? 'POST' : 'GET',
+      headers: { 'content-type': 'application/json', 'x-telegram-init-data': initData },
+      body: body ? JSON.stringify(body) : undefined,
+      signal,
+    })
+  } catch (err) {
+    throw new Error(err && err.name === 'TimeoutError' ? 'no answer from the Mac (connection lost?)' : 'cannot reach the Mac (connection lost?)')
+  }
   const data = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(data.error || res.statusText)
+  if (!res.ok) throw new Error(data.error || (res.status >= 500 ? `the Mac is unreachable (${res.status})` : res.statusText))
   return data
 }
 
@@ -322,7 +332,8 @@ function updateHeader(d) {
   if (elements.chipsSignature !== chipsSignature) {
     elements.chipsSignature = chipsSignature
     const chips = []
-    if (status === 'working') chips.push(h('button', { class: 'chip stop', 'data-k': 'stop', onclick: () => command({ kind: 'abort' }, 'Stopped') }, 'Stop'))
+    // "waiting" means the turn is paused on a question or approval; it can still be stopped.
+    if (status === 'working' || status === 'waiting') chips.push(h('button', { class: 'chip stop', 'data-k': 'stop', onclick: () => command({ kind: 'abort' }, 'Stopped') }, 'Stop'))
     chips.push(
       h('button', { class: 'chip', 'data-k': 'model', onclick: openPalette }, 'Model'),
       h('button', { class: 'chip', 'data-k': 'compact', onclick: compact }, 'Compact'),

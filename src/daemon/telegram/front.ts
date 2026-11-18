@@ -55,12 +55,7 @@ export class TelegramFront implements FrontLike {
   }
 
   async sessionConnected(rec: SessionRecord): Promise<void> {
-    const id = rec.info.sessionId
-    await this.expirePendingCards(id)
-    if (!rec.stale) return
-    // <code> keeps Telegram from turning "/remote" into a tappable bot command.
-    const text = `⚠️ <b>${escapeHtml(redact(rec.info.title))}</b> runs older remote-omp code. On the Mac: <code>omp -r</code>, then <code>/remote on</code>`
-    await this.send(text, { html: true, notify: false, keyboard: [[this.openButton(id, 'Open')]] })
+    await this.expirePendingCards(rec.info.sessionId)
   }
 
   async sessionEvent(rec: SessionRecord, ev: SessionEvent): Promise<void> {
@@ -98,6 +93,16 @@ export class TelegramFront implements FrontLike {
         await this.send(errorCard(rec.info.title, ev.message), {
           html: true,
           notify: true,
+          keyboard: [[this.openButton(id, 'Open')]],
+        })
+        return
+      case 'history':
+        // Only when the user turns remote on: reconnects (e.g. every daemon restart) must not repeat the card.
+        if (ev.reason === 'reconnect' || !rec.stale) return
+        // <code> keeps Telegram from turning "/remote" into a tappable bot command.
+        await this.send(`⚠️ <b>${escapeHtml(redact(rec.info.title))}</b> runs older remote-omp code. On the Mac: <code>omp -r</code>, then <code>/remote on</code>`, {
+          html: true,
+          notify: false,
           keyboard: [[this.openButton(id, 'Open')]],
         })
         return
