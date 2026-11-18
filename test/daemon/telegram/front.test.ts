@@ -87,6 +87,25 @@ describe('Telegram pager cards', () => {
     expect(lastCall().params.disable_notification).toBe(false)
   })
 
+  test('a finished compaction sends a card with the result and how long it took; a failure is loud', async () => {
+    const { front, registry } = setup()
+    const rec = registry.connect(info)
+    const start = { kind: 'compaction', phase: 'start' } as const
+    registry.applyEvent('s1', start)
+    await front.sessionEvent(rec, start)
+    expect(calls).toEqual([])
+    now += 95_000
+    const end = { kind: 'compaction', phase: 'end', tokensBefore: 189_000, tokensAfter: 40_000 } as const
+    registry.applyEvent('s1', end)
+    await front.sessionEvent(rec, end)
+    expect(lastCall().params).toMatchObject({ text: '🗜 <b>jange</b>\nCompaction done · 1m35s · 189K → 40K', disable_notification: false })
+    const failed = { kind: 'compaction', phase: 'end', error: 'Already compacted' } as const
+    rec.viewedAt = now
+    registry.applyEvent('s1', failed)
+    await front.sessionEvent(rec, failed)
+    expect(lastCall().params).toMatchObject({ text: '🔴 <b>jange</b>\nCompaction failed: Already compacted', disable_notification: false })
+  })
+
   test('ignores activity events and non-stale connect/offline events', async () => {
     const { front, registry } = setup()
     const rec = registry.connect(info)

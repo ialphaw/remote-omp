@@ -1,6 +1,6 @@
 import { basename } from 'node:path'
 import type { SessionEvent } from '../../protocol/messages'
-import { statusOf, type PendingRequest, type SessionRecord, type SessionRegistry } from '../registry'
+import { compactionResult, statusOf, type PendingRequest, type SessionRecord, type SessionRegistry } from '../registry'
 import { TelegramError, type BotApi } from './api'
 import { errorCard, escapeHtml, finishedCard, htmlToPlain, needsYouCard, needsYouText, redact, truncate } from './format'
 import type { InlineButton, InlineKeyboard, TgCallbackQuery, TgUpdate } from './types'
@@ -106,6 +106,17 @@ export class TelegramFront implements FrontLike {
           keyboard: [[this.openButton(id, 'Open')]],
         })
         return
+      case 'compaction': {
+        // Compaction of a long session can take many minutes: say when it is done (or failed) like a finished turn.
+        if (ev.phase !== 'end') return
+        const icon = ev.error ? '🔴' : '🗜'
+        await this.send(`${icon} <b>${escapeHtml(redact(rec.info.title))}</b>\n${escapeHtml(redact(compactionResult(ev, rec.lastCompactionMs)))}`, {
+          html: true,
+          notify: Boolean(ev.error) || this.now() - rec.viewedAt >= RECENTLY_VIEWED_MS,
+          keyboard: [[this.openButton(id, 'Open')]],
+        })
+        return
+      }
       default:
         return
     }

@@ -1,4 +1,5 @@
 import type { RequestPayload, SessionEvent, SessionInfo, SubagentInfo, TodoPhase, ToolImage, Usage } from '../protocol/messages'
+import { formatDuration } from './telegram/format'
 
 /** Only the newest tool calls keep their images, so a long session cannot pile up hundreds of megabytes. */
 const IMAGE_ITEMS_MAX = 30
@@ -44,6 +45,10 @@ export interface SessionRecord {
   connected: boolean
   running: boolean
   compacting: boolean
+  /** When the running compaction started (ms); null when none is running. */
+  compactingSince: number | null
+  /** How long the last finished compaction took (ms). */
+  lastCompactionMs: number
   model: string
   thinking: string
   modes: string
@@ -70,7 +75,8 @@ export interface SessionRecord {
 export function statusOf(r: SessionRecord): SessionStatus {
   if (!r.connected) return 'offline'
   if (r.requests.size > 0 || r.approvals.size > 0) return 'waiting'
-  return r.running ? 'working' : 'idle'
+  // A compaction can take many minutes on a long session; it counts as work in progress, not idle.
+  return r.running || r.compacting ? 'working' : 'idle'
 }
 
 export class SessionRegistry {
@@ -102,6 +108,8 @@ export class SessionRegistry {
       connected: true,
       running: false,
       compacting: false,
+      compactingSince: null,
+      lastCompactionMs: 0,
       model: info.model,
       thinking: info.thinking,
       modes: 'none',
@@ -132,6 +140,7 @@ export class SessionRegistry {
     rec.connected = false
     rec.running = false
     rec.compacting = false
+    rec.compactingSince = null
     rec.currentTool = null
     rec.runStartedAt = null
     rec.requests.clear()
@@ -217,10 +226,16 @@ export class SessionRegistry {
         rec.approvals.delete(ev.toolCallId)
         break
       case 'compaction':
-        rec.compacting = ev.phase === 'start'
-        this.push(rec, ev.phase === 'start'
-          ? { at: now, kind: 'notice', text: 'Compacting context…' }
-          : { at: now, kind: 'notice', text: compactionResult(ev), isError: Boolean(ev.error) })
+        if (ev.phase === 'start') {
+          rec.compacting = true
+          rec.compactingSince = now
+          this.push(rec, { at: now, kind: 'notice', text: 'Compacting context…' })
+          break
+        }
+        rec.lastCompactionMs = rec.compactingSince === null ? 0 : now - rec.compactingSince
+        rec.compacting = false
+        rec.compactingSince = null
+        this.push(rec, { at: now, kind: 'notice', text: compactionResult(ev, rec.lastCompactionMs), isError: Boolean(ev.error) })
         break
       case 'turn_done':
         rec.running = false
@@ -285,12 +300,14 @@ export class SessionRegistry {
 
 const kTokens = (n: number) => `${Math.round(n / 1000)}K`
 
-function compactionResult(ev: { tokensBefore?: number; tokensAfter?: number; error?: string }): string {
-  if (ev.error) return `Compaction failed: ${ev.error}`
+/** One line for the chat and the Telegram card: what the compaction did and how long it took. */
+export function compactionResult(ev: { tokensBefore?: number; tokensAfter?: number; error?: string }, ms: number): string {
+  const took = ms > 0 ? ` · ${formatDuration(ms)}` : ''
+  if (ev.error) return `Compaction failed${took}: ${ev.error}`
   if (ev.tokensBefore && ev.tokensAfter !== undefined) {
     // OMP can finish without shrinking anything (e.g. nothing old enough to summarise); say so instead of "compacted".
-    if (ev.tokensAfter >= ev.tokensBefore * 0.95) return `Compaction finished; context unchanged (${kTokens(ev.tokensAfter)})`
-    return `Compacted · ${kTokens(ev.tokensBefore)} → ${kTokens(ev.tokensAfter)}`
+    if (ev.tokensAfter >= ev.tokensBefore * 0.95) return `Compaction done${took} · context unchanged (${kTokens(ev.tokensAfter)})`
+    return `Compaction done${took} · ${kTokens(ev.tokensBefore)} → ${kTokens(ev.tokensAfter)}`
   }
-  return 'Compacted'
+  return `Compaction done${took}`
 }

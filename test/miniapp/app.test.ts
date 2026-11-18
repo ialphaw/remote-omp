@@ -269,6 +269,25 @@ describe('Mini App chat', () => {
     expect([info.textContent, info.className]).toEqual(['85%', 'info ring full'])
   })
 
+  test('while compacting, the live line shows a timer that keeps ticking even when nothing else changes', async () => {
+    const compacting = { ...baseDetail, status: 'working', compacting: true, compactingSince: Date.now() - 125_000, rev: 7 }
+    const routes: Record<string, unknown> = { '/api/sessions/s1': compacting }
+    const h = harness(compacting, routes)
+    await h.initialRefresh
+    await h.app.open('s1')
+    const live = () => find(h.root, el => el.className === 'msg live')
+    const node = live()!
+    expect(node.textContent).toMatch(/^Compacting context… 2m0[5-6]s$/)
+    routes['/api/sessions/s1'] = { unchanged: true, rev: 7 }
+    h.app.state.detail.compactingSince -= 60_000
+    await h.app.refresh()
+    expect(live()).toBe(node)
+    expect(node.textContent).toMatch(/^Compacting context… 3m0[5-6]s$/)
+    routes['/api/sessions/s1'] = { ...baseDetail, rev: 8 }
+    await h.app.refresh()
+    expect(live()).toBeUndefined()
+  })
+
   test('renders tool arguments separately and loads images lazily', async () => {
     const detail = { ...baseDetail, timeline: [{ id: 7, at: 1, kind: 'tool', text: 'bash ls -la', hasBody: true }] }
     const item = '/api/sessions/s1/items/7'

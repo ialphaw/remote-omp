@@ -102,6 +102,7 @@ const openPalette = () => setSheet('commands')
 
 function statusLabel(s) {
   if (s.needsYou) return 'now'
+  if (s.compacting) return s.compactingSince ? `compacting ${elapsed(Date.now() - s.compactingSince)}` : 'compacting'
   if (s.status === 'working') return s.runStartedAt ? `working ${elapsed(Date.now() - s.runStartedAt)}` : 'working'
   if (s.status === 'offline') return 'offline'
   if (s.status === 'idle' && s.lastActivity) return `idle ${ago(s.lastActivity)}`
@@ -110,6 +111,7 @@ function statusLabel(s) {
 
 function homeSubtitle(s) {
   if (s.needsYou) return `Needs you · ${s.needsYou}`
+  if (s.compacting) return 'Compacting context…'
   if (s.currentTool) return `$ ${s.currentTool}`
   return s.lastSummary || tilde(s.cwd) || s.project || 'No recent activity'
 }
@@ -120,7 +122,7 @@ function sessionOrder(a, b) {
 }
 
 function cardSignature(s) {
-  return JSON.stringify([s.title, s.status, s.needsYou, s.currentTool, s.lastSummary, s.cwd, s.project])
+  return JSON.stringify([s.title, s.status, s.needsYou, s.compacting, s.currentTool, s.lastSummary, s.cwd, s.project])
 }
 
 function homeCard(s) {
@@ -542,9 +544,19 @@ function patchChat(d) {
     state.chatOrder = ids
   }
 
-  const liveText = d.compacting ? 'Compacting context…' : d.status === 'working' ? (d.currentTool ? `$ ${d.currentTool}` : 'Thinking…') : ''
-  if (liveText !== state.liveSignature) {
-    state.liveSignature = liveText
+  return patchLive(d) || changed
+}
+
+/** The "what is happening now" line under the chat. Returns true when a line appeared or disappeared. */
+function patchLive(d) {
+  // Compaction can run for many minutes: a ticking timer shows it is still alive. The timer only updates text;
+  // the node is rebuilt when the kind of activity changes, so the dots keep animating smoothly.
+  const kind = d.compacting ? 'compacting' : d.status === 'working' ? (d.currentTool ? `$ ${d.currentTool}` : 'Thinking…') : ''
+  const liveText = d.compacting
+    ? `Compacting context…${d.compactingSince ? ` ${elapsed(Date.now() - d.compactingSince)}` : ''}`
+    : kind
+  if (kind !== state.liveSignature) {
+    state.liveSignature = kind
     if (elements.liveNode) {
       elements.liveNode.remove()
       elements.liveNode = null
@@ -555,12 +567,10 @@ function patchChat(d) {
         h('span', { class: 'live-text' }, liveText))
       elements.chat.append(elements.liveNode)
     }
-    changed = true
-  } else if (elements.liveNode && elements.liveNode.textContent !== liveText) {
-    elements.liveNode.children[1].textContent = liveText
-    changed = true
+    return true
   }
-  return changed
+  if (elements.liveNode && elements.liveNode.children[1].textContent !== liveText) elements.liveNode.children[1].textContent = liveText
+  return false
 }
 
 function requestNodes(d) {
@@ -911,7 +921,10 @@ async function refresh() {
         state.rev = detail.rev ?? state.rev
         state.error = null
         updateError()
-        if (state.detail) updateHeader(state.detail)
+        if (state.detail) {
+          updateHeader(state.detail)
+          if (elements.chat) patchLive(state.detail)
+        }
         return
       }
       state.detail = detail
