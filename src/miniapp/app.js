@@ -241,11 +241,13 @@ function toolBody(i) {
   if (!i.hasBody) return [h('div', { class: 'tool-empty' }, state.detail && state.detail.stale ? 'not available: restart this OMP session to capture tool output' : 'nothing recorded for this call')]
   const body = state.toolBodies.get(toolKey(i))
   if (!body) return [h('div', { class: 'tool-empty' }, 'loading…')]
+  const images = (body.images || []).filter(img => /^image\/(png|jpeg|webp|gif)$/.test(img.mimeType))
   return [
     body.detail ? h('pre', { class: 'tool-call' }, body.detail) : null,
     body.output
       ? h('pre', { class: `tool-out${body.isError ? ' error' : ''}` }, body.output)
-      : h('div', { class: 'tool-empty' }, state.detail && state.detail.status === 'working' ? 'running…' : 'no output'),
+      : images.length ? null : h('div', { class: 'tool-empty' }, state.detail && state.detail.status === 'working' ? 'running…' : 'no output'),
+    ...images.map(img => h('img', { class: 'tool-img', src: `data:${img.mimeType};base64,${img.data}`, alt: 'Image returned by the tool', loading: 'lazy' })),
   ]
 }
 

@@ -11,6 +11,7 @@ import {
   type SessionInfo,
   type SubagentInfo,
   type TodoPhase,
+  type ToolImage,
   type Usage,
 } from '../protocol/messages'
 
@@ -104,6 +105,26 @@ export function toolOutput(result: unknown): string {
   return cap(textOf(content).replace(ANSI, '').replace(/\s+$/, ''), OUTPUT_MAX)
 }
 
+const IMAGES_MAX = 3
+/** Base64 characters, about 1.5 MB of image. Bigger images stay on the Mac. */
+const IMAGE_DATA_MAX = 2_000_000
+const IMAGE_TYPES = /^image\/(png|jpeg|webp|gif)$/
+
+/** Images in a tool result (`{ type: 'image', data, mimeType }` blocks), capped in count and size. */
+export function toolImages(result: unknown): ToolImage[] {
+  const content = result && typeof result === 'object' && 'content' in result ? result.content : result
+  if (!Array.isArray(content)) return []
+  const images: ToolImage[] = []
+  for (const b of content) {
+    if (images.length >= IMAGES_MAX) break
+    if (!b || typeof b !== 'object' || !('type' in b) || b.type !== 'image') continue
+    const data = 'data' in b && typeof b.data === 'string' ? b.data : ''
+    const mimeType = 'mimeType' in b && typeof b.mimeType === 'string' ? b.mimeType : ''
+    if (data && data.length <= IMAGE_DATA_MAX && IMAGE_TYPES.test(mimeType)) images.push({ mimeType, data })
+  }
+  return images
+}
+
 /** Turns OMP branch entries into transcript items: user prompts, assistant text, and one line per tool call, in order. */
 export function historyFromEntries(entries: unknown[], limit = HISTORY_MAX): HistoryItem[] {
   const items: HistoryItem[] = []
@@ -122,6 +143,8 @@ export function historyFromEntries(entries: unknown[], limit = HISTORY_MAX): His
       const tool = 'toolCallId' in message && typeof message.toolCallId === 'string' ? toolsById.get(message.toolCallId) : undefined
       if (tool) {
         tool.output = toolOutput(message.content)
+        const images = toolImages(message.content)
+        if (images.length) tool.images = images
         if ('isError' in message && message.isError === true) tool.isError = true
       }
       continue
@@ -299,7 +322,8 @@ export class RemoteController {
   }
 
   onToolEnd(toolCallId: string, toolName: string, isError: boolean, result?: unknown): void {
-    this.event({ kind: 'tool_end', toolCallId, toolName, isError, output: toolOutput(result) })
+    const images = toolImages(result)
+    this.event({ kind: 'tool_end', toolCallId, toolName, isError, output: toolOutput(result), ...(images.length ? { images } : {}) })
   }
 
   onTodos(details: unknown): void {

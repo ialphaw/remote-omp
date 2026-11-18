@@ -38,14 +38,21 @@ export interface SubagentInfo {
   endedAt: number | null
 }
 
+/** An image a tool returned (e.g. `read` on a PNG), base64-encoded. */
+export interface ToolImage {
+  mimeType: string
+  data: string
+}
+
 export interface HistoryItem {
   at: number
   kind: 'user' | 'assistant' | 'tool'
   text: string
-  /** Tool items only: the call id, the full call, and its output (both size-capped by the extension). */
+  /** Tool items only: the call id, the full call, its output and images (all size-capped by the extension). */
   toolCallId?: string
   detail?: string
   output?: string
+  images?: ToolImage[]
   isError?: boolean
 }
 
@@ -57,7 +64,7 @@ export type SessionEvent =
   | { kind: 'user_message'; text: string }
   | { kind: 'assistant_message'; text: string }
   | { kind: 'tool_start'; toolCallId: string; toolName: string; summary: string; detail: string }
-  | { kind: 'tool_end'; toolCallId: string; toolName: string; isError: boolean; output: string }
+  | { kind: 'tool_end'; toolCallId: string; toolName: string; isError: boolean; output: string; images?: ToolImage[] }
   | { kind: 'todos'; phases: TodoPhase[] }
   | { kind: 'usage'; usage: Usage }
   | { kind: 'state'; model: string; thinking: string; modes: string }

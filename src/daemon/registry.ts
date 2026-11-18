@@ -1,4 +1,17 @@
-import type { RequestPayload, SessionEvent, SessionInfo, SubagentInfo, TodoPhase, Usage } from '../protocol/messages'
+import type { RequestPayload, SessionEvent, SessionInfo, SubagentInfo, TodoPhase, ToolImage, Usage } from '../protocol/messages'
+
+/** Only the newest tool calls keep their images, so a long session cannot pile up hundreds of megabytes. */
+const IMAGE_ITEMS_MAX = 30
+
+function capImages(timeline: TimelineItem[]): void {
+  let kept = 0
+  for (let n = timeline.length - 1; n >= 0; n--) {
+    const item = timeline[n]!
+    if (!item.images) continue
+    if (kept < IMAGE_ITEMS_MAX) kept++
+    else delete item.images
+  }
+}
 
 export type SessionStatus = 'working' | 'idle' | 'waiting' | 'offline'
 
@@ -13,6 +26,7 @@ export interface TimelineItem {
   toolCallId?: string
   detail?: string
   output?: string
+  images?: ToolImage[]
 }
 
 type NewItem = Omit<TimelineItem, 'id'>
@@ -151,6 +165,10 @@ export class SessionRegistry {
         for (let n = rec.timeline.length - 1; n >= 0 && !item; n--) if (rec.timeline[n]!.toolCallId === ev.toolCallId) item = rec.timeline[n]
         if (item) {
           item.output = ev.output
+          if (ev.images?.length) {
+            item.images = ev.images
+            capImages(rec.timeline)
+          }
           if (ev.isError) item.isError = true
         } else if (ev.isError) this.push(rec, { at: now, kind: 'tool', text: `${ev.toolName} failed`, isError: true, output: ev.output })
         break
@@ -188,6 +206,7 @@ export class SessionRegistry {
       case 'history':
         // Replace, not append: the extension resends the whole branch on every hello.
         rec.timeline = ev.items.slice(-this.timelineMax).map(i => ({ ...i, id: ++rec.seq }))
+        capImages(rec.timeline)
         break
       case 'subagent': {
         const prev = rec.subagents.get(ev.agent.id)

@@ -145,6 +145,20 @@ describe('Mini App tool calls', () => {
   const toolDetail = { ...baseDetail, timeline: [{ id: 7, at: 1, kind: 'tool', text: 'bash ls -la', hasBody: true }] }
   const ITEM = '/api/sessions/s1/items/7'
 
+  test('an image returned by a tool is shown as an image', async () => {
+    const h = harness(toolDetail, { [ITEM]: { detail: '{ "path": "/tmp/a.png" }', output: 'Read image file [image/png]', images: [{ mimeType: 'image/png', data: 'iVBO' }, { mimeType: 'image/svg+xml', data: 'PHN2' }], isError: false } })
+    await h.initialRefresh
+    await h.app.open('s1')
+    const details = find(h.root, el => el.tagName === 'details')! as FakeElement & { open?: boolean }
+    details.open = true
+    fire(details, 'toggle')
+    await tick()
+    const imgs: FakeElement[] = []
+    const walk = (el: FakeElement) => { for (const c of el.children) if (c instanceof FakeElement) { if (c.tagName === 'img') imgs.push(c); walk(c) } }
+    walk(h.root)
+    expect(imgs.map(i => i.attrs.get('src'))).toEqual(['data:image/png;base64,iVBO'])
+  })
+
   test('expanding a call shows the call and its output, and it stays expanded across refreshes', async () => {
     const h = harness(toolDetail, { [ITEM]: { detail: 'ls -la', output: 'a\nb', isError: false } })
     await h.initialRefresh

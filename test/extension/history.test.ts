@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { historyFromEntries, RemoteController, toolDetail, toolOutput, type Host } from '../../src/extension/controller'
+import { historyFromEntries, RemoteController, toolDetail, toolImages, toolOutput, type Host } from '../../src/extension/controller'
 import type { ExtToDaemon } from '../../src/protocol/messages'
 
 const at = (s: string) => `2026-11-18T08:00:${s}.000Z`
@@ -32,6 +32,24 @@ describe('historyFromEntries', () => {
 })
 
 describe('tool bodies', () => {
+  test('images: keeps png/jpeg/webp/gif up to three, drops svg and oversized ones', () => {
+    const img = (mimeType: string, data = 'AAAA') => ({ type: 'image', mimeType, data })
+    const result = { content: [{ type: 'text', text: 'Read image file' }, img('image/webp'), img('image/svg+xml'), img('image/png', 'x'.repeat(2_000_001)), img('image/png'), img('image/jpeg'), img('image/gif')] }
+    expect(toolImages(result)).toEqual([{ mimeType: 'image/webp', data: 'AAAA' }, { mimeType: 'image/png', data: 'AAAA' }, { mimeType: 'image/jpeg', data: 'AAAA' }])
+    expect(toolImages({ content: 'text only' })).toEqual([])
+  })
+
+  test('history and tool_end carry a read image', () => {
+    const entries = [
+      { type: 'message', timestamp: at('01'), message: { role: 'assistant', content: [{ type: 'toolCall', id: 'r1', name: 'read', arguments: { path: '/tmp/a.png' } }] } },
+      { type: 'message', timestamp: at('02'), message: { role: 'toolResult', toolCallId: 'r1', content: [{ type: 'text', text: 'Read image file [image/png]' }, { type: 'image', mimeType: 'image/png', data: 'iVBO' }] } },
+    ]
+    expect(historyFromEntries(entries)[0]?.images).toEqual([{ mimeType: 'image/png', data: 'iVBO' }])
+    const sent: ExtToDaemon[] = []
+    new RemoteController({} as unknown as Host, m => { sent.push(m) }).onToolEnd('r1', 'read', false, { content: [{ type: 'image', mimeType: 'image/png', data: 'iVBO' }] })
+    expect(sent[0]).toMatchObject({ event: { kind: 'tool_end', images: [{ mimeType: 'image/png', data: 'iVBO' }] } })
+  })
+
   test('detail shows a shell command as-is and other calls as JSON without intent fields', () => {
     expect(toolDetail({ command: 'ls -la', i: 'Listing' })).toBe('ls -la')
     expect(toolDetail({ language: 'js', title: 'Close tab', code: 'await x()', i: 'Closing' })).toBe('{\n  "language": "js",\n  "title": "Close tab",\n  "code": "await x()"\n}')

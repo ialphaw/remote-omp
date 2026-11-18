@@ -62,8 +62,22 @@ describe('Mini App API', () => {
     expect(tool.output).toBeUndefined()
     expect(tool.detail).toBeUndefined()
     const item = await (await req(`/api/sessions/s1/items/${tool.id}`)).json()
-    expect(item).toEqual({ detail: 'export API_KEY=[redacted]', output: 'TOKEN=[redacted]\nok', isError: false })
+    expect(item).toEqual({ detail: 'export API_KEY=[redacted]', output: 'TOKEN=[redacted]\nok', images: [], isError: false })
     expect((await req('/api/sessions/s1/items/99999')).status).toBe(404)
+  })
+
+  test('tool images are served from the item endpoint; only the newest 30 calls keep theirs', async () => {
+    const { req, registry } = setup()
+    for (let n = 0; n < 32; n++) {
+      registry.applyEvent('s1', { kind: 'tool_start', toolCallId: `r${n}`, toolName: 'read', summary: `/tmp/${n}.png`, detail: '' })
+      registry.applyEvent('s1', { kind: 'tool_end', toolCallId: `r${n}`, toolName: 'read', isError: false, output: '', images: [{ mimeType: 'image/png', data: `img${n}` }] })
+    }
+    const tools = (await (await req('/api/sessions/s1')).json()).timeline.filter((t: { kind: string }) => t.kind === 'tool')
+    const first = await (await req(`/api/sessions/s1/items/${tools[0].id}`)).json()
+    const last = await (await req(`/api/sessions/s1/items/${tools.at(-1).id}`)).json()
+    expect(first.images).toEqual([])
+    expect(last.images).toEqual([{ mimeType: 'image/png', data: 'img31' }])
+    expect(tools.at(-1).hasBody).toBe(true)
   })
 
   test('session detail redacts timeline and parses ask forms', async () => {
