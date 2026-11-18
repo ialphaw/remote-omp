@@ -29,6 +29,17 @@ function wiredConn() {
 const tick = () => new Promise(r => setTimeout(r, 0))
 
 describe('Hub', () => {
+  test('marks a session stale when its extension build differs from the code on disk', () => {
+    const registry = new SessionRegistry()
+    const hub = new Hub(registry, fakeFront().front, () => {}, () => 'abc123')
+    const a = wiredConn().conn
+    const b = wiredConn().conn
+    hub.hello(a, { ...info, sessionId: 'old', build: 'zzz999' })
+    hub.hello(b, { ...info, sessionId: 'new', build: 'abc123' })
+    hub.hello(wiredConn().conn, { ...info, sessionId: 'ancient' })
+    expect([registry.get('old')?.stale, registry.get('new')?.stale, registry.get('ancient')?.stale]).toEqual([true, false, true])
+  })
+
   test('routes hello, events, requests and close to registry and front', async () => {
     const registry = new SessionRegistry()
     const { front, calls } = fakeFront()

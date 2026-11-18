@@ -12,6 +12,8 @@ export class Hub implements ConnectionHandlers {
     private readonly registry: SessionRegistry,
     private readonly front: FrontLike,
     private readonly log: (m: string) => void,
+    /** Fingerprint of the extension code on disk now; read per hello so extension edits count without a daemon restart. */
+    private readonly currentBuild: () => string | undefined = () => undefined,
   ) {}
 
   hello(conn: Conn, info: SessionInfo): void {
@@ -27,6 +29,8 @@ export class Hub implements ConnectionHandlers {
     this.conns.set(info.sessionId, conn)
     this.connSessions.set(conn, info.sessionId)
     const rec = this.registry.connect(info)
+    const build = this.currentBuild()
+    rec.stale = build !== undefined && info.build !== build
     this.bg(info.sessionId, () => this.front.sessionConnected(rec))
   }
 

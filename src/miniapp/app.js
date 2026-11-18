@@ -238,7 +238,7 @@ async function loadTool(i) {
 }
 
 function toolBody(i) {
-  if (!i.hasBody) return [h('div', { class: 'tool-empty' }, 'nothing recorded for this call')]
+  if (!i.hasBody) return [h('div', { class: 'tool-empty' }, state.detail && state.detail.stale ? 'not available: restart this OMP session to capture tool output' : 'nothing recorded for this call')]
   const body = state.toolBodies.get(toolKey(i))
   if (!body) return [h('div', { class: 'tool-empty' }, 'loading…')]
   return [
@@ -341,7 +341,9 @@ function viewSession() {
   const dock = h('footer', { class: 'dock' },
     h('nav', { class: 'panes' }, ...['chat', 'activity', 'info'].map(t => h('button', { class: state.tab === t ? 'on' : '', onclick: () => { state.tab = t; state.stickToEnd = t === 'chat'; render() } }, t))),
     h('div', { class: 'composer' }, h('span', { class: 'pfx' }, '❯'), input, h('button', { class: 'send', disabled: offline, onclick: send, 'aria-label': 'Send' }, '⏎')))
-  return [header, ...viewRequest(d), body, dock, state.sheet ? viewSheet(d) : null]
+  const stale = d.stale ? h('section', { class: 'req stale' }, h('div', { class: 'req-head' }, 'this OMP session runs older remote code'),
+    h('div', { class: 'req-body' }, h('p', {}, 'Tool output and other new features are missing. On the Mac: quit it, run omp -r, then /remote on.'))) : null
+  return [header, stale, ...viewRequest(d), body, dock, state.sheet ? viewSheet(d) : null]
 }
 
 function viewSheet(d) {

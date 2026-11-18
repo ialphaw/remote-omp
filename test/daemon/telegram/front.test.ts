@@ -56,6 +56,17 @@ const lastText = () => String(sent().at(-1)?.params.text ?? '')
 
 
 describe('topics and notifications', () => {
+  test('a session running older extension code gets a restart notice in its topic', async () => {
+    const { front, registry } = setup()
+    const rec = registry.connect(info)
+    rec.stale = true
+    await front.sessionConnected(rec)
+    expect(lastText()).toContain('omp -r')
+    const fresh = registry.connect({ ...info, sessionId: 's2' })
+    await front.sessionConnected(fresh)
+    expect(lastText()).toStartWith('🟢 remote on')
+  })
+
   test('history on remote on posts one silent recap of the last turns; reconnect posts nothing', async () => {
     const { front, registry } = setup()
     const rec = registry.connect(info)

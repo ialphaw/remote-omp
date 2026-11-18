@@ -11,6 +11,7 @@ import { EditThrottle } from './throttle'
 import { TopicStore } from './topics'
 import { createHandler } from './http/api'
 
+import { codeFingerprint } from '../protocol/build'
 import { setMenuButton, tunnelCommand, watchTunnel } from './tunnel'
 const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`)
 
@@ -52,7 +53,14 @@ async function main() {
     },
     log,
   })
-  hub = new Hub(registry, front, log)
+  hub = new Hub(registry, front, log, () => {
+    try {
+      return codeFingerprint()
+    } catch (err) {
+      log(`fingerprint failed: ${err instanceof Error ? err.message : String(err)}`)
+      return undefined
+    }
+  })
   const sockets = startSocketServer(socketPath(config.home), hub, log)
 
   const stop = new AbortController()

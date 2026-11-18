@@ -1,8 +1,18 @@
 import { basename } from 'node:path'
+import { codeFingerprint } from '../protocol/build'
 import { socketPath } from '../protocol/paths'
 import { Bridge, type BridgeState } from './bridge'
 import { RemoteController, type Host } from './controller'
 import type { CtxLike, PiLike } from './omp-types'
+
+/** Fingerprint of the code this process loaded; it never changes until OMP restarts. */
+const BUILD = (() => {
+  try {
+    return codeFingerprint()
+  } catch {
+    return 'unknown'
+  }
+})()
 
 const STATUS_KEY = 'remote-omp'
 const STATUS_TEXT: Record<BridgeState, string | undefined> = {
@@ -43,6 +53,7 @@ const host: Host = {
       cwd: c.cwd,
       model: modelId(c.models.current()),
       thinking: p.getThinkingLevel(),
+      build: BUILD,
     }
   },
   modes: () => {

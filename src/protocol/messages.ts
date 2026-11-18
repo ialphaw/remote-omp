@@ -6,6 +6,8 @@ export interface SessionInfo {
   cwd: string
   model: string
   thinking: string
+  /** codeFingerprint() of the extension code this OMP process loaded; absent from extensions older than the check. */
+  build?: string
 }
 
 export interface Usage {

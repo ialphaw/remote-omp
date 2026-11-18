@@ -46,6 +46,8 @@ export interface SessionRecord {
   /** toolCallId -> toolName for approvals waiting on the Mac. */
   approvals: Map<string, string>
   lastTurnText: string
+  /** The OMP process runs older remote-omp code than what is on disk (set by the Hub on hello). */
+  stale: boolean
 }
 
 export function statusOf(r: SessionRecord): SessionStatus {
@@ -96,6 +98,7 @@ export class SessionRegistry {
       requests: new Map(),
       approvals: new Map(),
       lastTurnText: '',
+      stale: false,
     }
     this.sessions.set(info.sessionId, rec)
     return rec

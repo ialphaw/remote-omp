@@ -73,6 +73,9 @@ export class TelegramFront implements FrontLike {
     const thread = await this.ensureTopic(rec)
     await this.expireStaleMessages(rec.info.sessionId, thread)
     await this.send(thread, `🟢 remote on · ${rec.info.cwd} · ${rec.model}`, { notify: false })
+    if (rec.stale) {
+      await this.send(thread, '⚠️ This OMP session runs older remote-omp code, so some features (like tool output) are missing. On the Mac: quit it, run omp -r, then /remote on.', { notify: false })
+    }
   }
 
   async sessionEvent(rec: SessionRecord, ev: SessionEvent): Promise<void> {

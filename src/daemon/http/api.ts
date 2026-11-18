@@ -51,6 +51,7 @@ function summary(r: SessionRecord) {
     lastActivity: r.lastActivity,
     currentTool: r.currentTool ? redact(r.currentTool) : null,
     runStartedAt: r.runStartedAt,
+    stale: r.stale,
   }
 }
 
