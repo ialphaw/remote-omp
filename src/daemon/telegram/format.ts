@@ -80,9 +80,46 @@ export function doneStatusText(ev: TurnDone): string {
   return `✔ done · ${formatDuration(ev.durationMs)} · ${formatCost(ev.costUsd)}`
 }
 
+/** Inline markdown on already-escaped text → Telegram HTML (bold, italic, links, headings, bullets). */
+function formatEscaped(esc: string): string {
+  return esc
+    .replace(/^#{1,6}\s+(.+)$/gm, '<b>$1</b>')
+    .replace(/^(\s*)[-*+]\s+/gm, '$1• ')
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s"]+)\)/g, '<a href="$2">$1</a>')
+    .replace(/\*\*([^*\n]+?)\*\*/g, '<b>$1</b>')
+    .replace(/(^|[^*\w])\*([^*\s][^*\n]*?)\*(?!\w)/g, '$1<i>$2</i>')
+}
+
+function inlineToHtml(text: string): string {
+  // Odd indexes are inline code spans; they stay literal.
+  return text.split(/`([^`\n]+)`/).map((part, n) => (n % 2 ? `<code>${escapeHtml(part)}</code>` : formatEscaped(escapeHtml(part)))).join('')
+}
+
+/**
+ * Converts the markdown agents write into Telegram's HTML subset. Crossing markup can still yield HTML Telegram
+ * rejects; TelegramFront resends such messages as plain text.
+ */
+export function mdToTelegramHtml(text: string): string {
+  const out: string[] = []
+  const fence = /```[^\n]*\n([\s\S]*?)(?:\n```|$)/g
+  let last = 0
+  for (let m = fence.exec(text); m; m = fence.exec(text)) {
+    out.push(inlineToHtml(text.slice(last, m.index)))
+    out.push(`<pre>${escapeHtml(m[1] ?? '')}</pre>`)
+    last = fence.lastIndex
+  }
+  out.push(inlineToHtml(text.slice(last)))
+  return out.join('')
+}
+
+/** Strips Telegram HTML back to readable plain text (used when Telegram refuses to parse a message). */
+export function htmlToPlain(html: string): string {
+  return html.replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+}
+
 /** HTML for the notifying turn-done message. */
 export function turnDoneText(title: string, ev: TurnDone): string {
-  const body = ev.summary.trim() ? escapeHtml(redact(ev.summary)) : '<i>(no text reply)</i>'
+  const body = ev.summary.trim() ? mdToTelegramHtml(redact(ev.summary)) : '<i>(no text reply)</i>'
   return `✅ <b>${escapeHtml(title)}</b> · turn done · ${formatDuration(ev.durationMs)} · ${formatCost(ev.costUsd)}\n\n${body}`
 }
 
@@ -101,7 +138,7 @@ export function historyRecapText(title: string, items: HistoryItem[]): string | 
   }
   if (turns.length === 0) return null
   const render = (t: { prompt: string; reply: string }) =>
-    `❯ <b>${escapeHtml(redact(truncate(t.prompt.replace(/\s+/g, ' '), 300)))}</b>\n${t.reply ? escapeHtml(redact(truncate(t.reply, 600))) : '<i>(no reply)</i>'}`
+    `❯ <b>${escapeHtml(redact(truncate(t.prompt.replace(/\s+/g, ' '), 300)))}</b>\n${t.reply ? mdToTelegramHtml(redact(truncate(t.reply, 600))) : '<i>(no reply)</i>'}`
   let shown = turns.slice(-RECAP_TURNS)
   const build = () => {
     const head = `📜 <b>${escapeHtml(title)}</b> · ${shown.length === turns.length ? 'earlier in this session' : `last ${shown.length} of ${turns.length} turns`}`

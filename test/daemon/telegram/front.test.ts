@@ -6,7 +6,7 @@ import { Hub } from '../../../src/daemon/hub'
 import { Conn } from '../../../src/daemon/socketServer'
 import { SessionRegistry } from '../../../src/daemon/registry'
 import { TelegramFront } from '../../../src/daemon/telegram/front'
-import type { BotApi } from '../../../src/daemon/telegram/api'
+import { TelegramError, type BotApi } from '../../../src/daemon/telegram/api'
 import { EditThrottle, type Timers } from '../../../src/daemon/throttle'
 import { TopicStore } from '../../../src/daemon/topics'
 import type { Ack, Command } from '../../../src/protocol/messages'
@@ -246,6 +246,25 @@ describe('topics and notifications', () => {
 })
 
 describe('incoming updates', () => {
+  test('a message Telegram cannot parse as HTML is resent as plain text', async () => {
+    let rejected = 0
+    const { front, registry } = setup(method => {
+      const last = calls.at(-1)!
+      if (method === 'sendMessage' && last.params.parse_mode === 'HTML' && rejected === 0) {
+        rejected++
+        throw new TelegramError('sendMessage', 400, "Bad Request: can't parse entities: unexpected end tag")
+      }
+    })
+    const rec = registry.connect(info)
+    await front.sessionConnected(rec)
+    await front.sessionEvent(rec, { kind: 'turn_done', summary: '**bold [x**](https://a.b)', fullText: '', costUsd: 0, durationMs: 0 })
+    const last = sent().at(-1)!.params
+    expect(rejected).toBe(1)
+    expect(last.parse_mode).toBeUndefined()
+    expect(String(last.text)).toStartWith('✅ jange · turn done')
+    expect(String(last.text)).not.toContain('<b>')
+  })
+
   test('ignores updates from anyone else', async () => {
     const { front, registry } = setup()
     await front.sessionConnected(registry.connect(info))

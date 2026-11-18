@@ -52,10 +52,21 @@ export function assistantText(m: AgentMessageLike | undefined): string {
     .join('\n')
 }
 
+/** Argument keys in the order that best tells you what a call does: concrete targets first, then human titles/intents. */
+const SUMMARY_KEYS = ['command', 'path', 'file_path', 'pattern', 'query', 'url', 'title', 'i', 'intent', 'op', 'code', 'input'] as const
+
 export function summarizeToolArgs(input: unknown): string {
-  const o = (input ?? {}) as Record<string, unknown>
-  const pick = [o.command, o.path, o.file_path, o.pattern, o.query, o.url, o.i].find(v => typeof v === 'string')
-  const s = typeof pick === 'string' ? pick.replace(/\s+/g, ' ').trim() : ''
+  if (!input || typeof input !== 'object') return ''
+  const o: Record<string, unknown> = { ...input }
+  let pick = ''
+  for (const key of SUMMARY_KEYS) {
+    const v = o[key]
+    if (typeof v !== 'string' || !v.trim()) continue
+    // Code and patch bodies are multi-line; their first non-empty line is the readable part.
+    pick = key === 'code' || key === 'input' ? (v.split('\n').find(l => l.trim()) ?? '') : v
+    break
+  }
+  const s = pick.replace(/\s+/g, ' ').trim()
   return s.length > 120 ? `${s.slice(0, 117)}...` : s
 }
 

@@ -88,7 +88,7 @@ function viewRequest(d) {
   for (const r of d.requests) {
     if (r.kind === 'plan') {
       out.push(h('section', { class: 'req' }, h('div', { class: 'req-head' }, `plan review: ${r.title}`),
-        h('div', { class: 'req-body' }, h('pre', { class: 'plan' }, r.planContent),
+        h('div', { class: 'req-body' }, h('div', { class: 'plan md' }, ...md(r.planContent)),
           ...r.choices.map(c => h('button', {
             class: c.id === 'execute' ? 'key go' : 'key',
             onclick: async () => {
@@ -130,16 +130,110 @@ function fieldInput(f) {
   return h('input', { type: f.kind === 'number' ? 'number' : 'text', name: f.name, value: f.value, required: f.required })
 }
 
+// ── markdown: a small, safe subset rendered straight to DOM nodes (never innerHTML) ──
+function link(text, url) {
+  return h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', onclick: e => { if (tg && tg.openLink) { e.preventDefault(); tg.openLink(url) } } }, text)
+}
+
+function mdInline(text) {
+  const out = []
+  // Order matters: code spans first so their contents stay literal. Underscore emphasis is left out on purpose:
+  // agent output is full of snake_case identifiers.
+  const re = /(`[^`\n]+`)|(\*\*[^*\n]+?\*\*)|(\*[^*\s][^*\n]*?\*)|(\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\))|(https?:\/\/[^\s<>()]*[^\s<>().,;:!?'"`*])/g
+  let last = 0
+  let m
+  while ((m = re.exec(text))) {
+    if (m.index > last) out.push(text.slice(last, m.index))
+    if (m[1]) out.push(h('code', {}, m[1].slice(1, -1)))
+    else if (m[2]) out.push(h('strong', {}, ...mdInline(m[2].slice(2, -2))))
+    else if (m[3]) out.push(h('em', {}, ...mdInline(m[3].slice(1, -1))))
+    else if (m[4]) out.push(link(m[5], m[6]))
+    else if (m[7]) out.push(link(m[7], m[7]))
+    last = re.lastIndex
+  }
+  if (last < text.length) out.push(text.slice(last))
+  return out
+}
+
+const MD_FENCE = /^\s*(```|~~~)/
+const MD_ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/
+const MD_HEAD = /^(#{1,6})\s+(.*)$/
+const MD_QUOTE = /^\s*>/
+const MD_ROW = /^\s*\|.*\|\s*$/
+const MD_RULE = /^\s*\|?\s*:?-{2,}/
+const cells = row => row.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim())
+
+function md(src) {
+  const lines = String(src || '').replace(/\r\n?/g, '\n').split('\n')
+  const out = []
+  let i = 0
+  while (i < lines.length) {
+    const line = lines[i]
+    if (!line.trim()) { i++; continue }
+    if (MD_FENCE.test(line)) {
+      const fence = line.trim().slice(0, 3)
+      const body = []
+      i++
+      while (i < lines.length && !lines[i].trim().startsWith(fence)) body.push(lines[i++])
+      i++
+      out.push(h('pre', { class: 'md-code' }, h('code', {}, body.join('\n'))))
+      continue
+    }
+    const head = line.match(MD_HEAD)
+    if (head) { out.push(h('p', { class: 'md-h' }, ...mdInline(head[2]))); i++; continue }
+    if (MD_QUOTE.test(line)) {
+      const body = []
+      while (i < lines.length && MD_QUOTE.test(lines[i])) body.push(lines[i++].replace(/^\s*>\s?/, ''))
+      out.push(h('blockquote', {}, ...md(body.join('\n'))))
+      continue
+    }
+    if (MD_ROW.test(line) && i + 1 < lines.length && MD_RULE.test(lines[i + 1])) {
+      const header = cells(line)
+      i += 2
+      const rows = []
+      while (i < lines.length && MD_ROW.test(lines[i])) rows.push(cells(lines[i++]))
+      out.push(h('div', { class: 'md-table' }, h('table', {},
+        h('thead', {}, h('tr', {}, ...header.map(c => h('th', {}, ...mdInline(c))))),
+        h('tbody', {}, ...rows.map(r => h('tr', {}, ...r.map(c => h('td', {}, ...mdInline(c)))))))))
+      continue
+    }
+    if (MD_ITEM.test(line)) {
+      const ordered = /\d/.test(line.match(MD_ITEM)[2])
+      const items = []
+      while (i < lines.length && MD_ITEM.test(lines[i])) {
+        const mm = lines[i].match(MD_ITEM)
+        let text = mm[3]
+        i++
+        // Indented continuation lines belong to the item above.
+        while (i < lines.length && lines[i].trim() && !MD_ITEM.test(lines[i]) && /^\s{2,}/.test(lines[i])) text += ` ${lines[i++].trim()}`
+        items.push(h('li', { class: mm[1].length >= 2 ? 'nested' : null }, ...mdInline(text)))
+      }
+      out.push(h(ordered ? 'ol' : 'ul', {}, ...items))
+      continue
+    }
+    const body = []
+    while (i < lines.length && lines[i].trim() && !MD_FENCE.test(lines[i]) && !MD_HEAD.test(lines[i]) && !MD_QUOTE.test(lines[i]) && !MD_ITEM.test(lines[i])) body.push(lines[i++])
+    if (body.length === 0) body.push(lines[i++])
+    const parts = []
+    body.forEach((l, n) => { if (n) parts.push(h('br', {})); parts.push(...mdInline(l)) })
+    out.push(h('p', {}, ...parts))
+  }
+  return out
+}
+
 function logLine(i) {
   if (i.kind === 'tool') {
-    const summary = i.text.replace(/\s+/g, ' ')
+    const flat = i.text.replace(/\s+/g, ' ').trim()
+    const space = flat.indexOf(' ')
+    const name = space === -1 ? flat : flat.slice(0, space)
+    const arg = space === -1 ? '' : flat.slice(space + 1)
     return h('details', { class: `line tool${i.isError ? ' error' : ''}` },
-      h('summary', {}, h('span', { class: 'pfx' }, '$'), summary.length > 120 ? `${summary.slice(0, 119)}…` : summary),
+      h('summary', {}, h('span', { class: 'tool-name' }, name), arg ? h('span', { class: 'tool-arg' }, arg) : null),
       h('pre', { class: 'tool-full' }, i.text))
   }
   if (i.kind === 'user') return h('div', { class: 'line user' }, h('span', { class: 'pfx' }, '❯'), i.text)
   if (i.kind === 'notice') return h('div', { class: `line notice${i.isError ? ' error' : ''}` }, h('span', { class: 'pfx' }, i.isError ? '!' : '#'), i.text)
-  return h('div', { class: `line assistant${i.isError ? ' error' : ''}` }, i.text)
+  return h('div', { class: `line assistant md${i.isError ? ' error' : ''}` }, ...md(i.text))
 }
 
 function viewActivity(d) {
@@ -160,7 +254,7 @@ function viewActivity(d) {
     ...d.subagents.map(s => h('button', { class: `sub st-${s.status === 'running' ? 'working' : s.status === 'failed' ? 'offline' : 'idle'}`, onclick: () => { state.openSub = state.openSub === s.id ? null : s.id; render() } },
       h('span', { class: 'sub-row' }, h('span', { class: 'glyph' }, SUB[s.status] || ''), h('span', {}, s.id), h('span', { class: 'dim' }, shortModel(s.model))),
       s.activity ? h('span', { class: 'sub-act' }, `$ ${s.activity}`) : null,
-      state.openSub === s.id ? h('span', { class: 'sub-log' }, s.timeline.length ? s.timeline.join('\n\n') : 'no replies yet') : null)))
+      state.openSub === s.id ? h('div', { class: 'sub-log md' }, ...(s.timeline.length ? s.timeline.flatMap(t => md(t)) : ['no replies yet'])) : null)))
 }
 
 function viewInfo(d) {

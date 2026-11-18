@@ -134,6 +134,15 @@ describe('turn events', () => {
     new RemoteController(host, send).onToolStart('t1', 'bash', { command: 'bun test' })
     expect(events()).toEqual([{ kind: 'tool_start', toolCallId: 't1', toolName: 'bash', summary: 'bun test' }])
   })
+
+  test('tool summaries fall back to titles, intents and the first line of code', () => {
+    const { host } = fakeHost()
+    const c = new RemoteController(host, send)
+    c.onToolStart('t2', 'eval', { language: 'js', title: 'Close preview tab', code: 'await browser.close()' })
+    c.onToolStart('t3', 'eval', { language: 'py', code: '\n\nprint(1)\nprint(2)' })
+    c.onToolStart('t4', 'todo', { op: 'done', i: 'Marking Task 6 done' })
+    expect(events().map(e => (e.kind === 'tool_start' ? e.summary : ''))).toEqual(['Close preview tab', 'print(1)', 'Marking Task 6 done'])
+  })
 })
 
 describe('ask interception', () => {

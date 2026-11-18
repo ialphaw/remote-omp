@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { SessionRegistry } from '../../../src/daemon/registry'
 import {
-  doneStatusText, escapeHtml, formatCost, formatDuration, redact, splitMessage, statusText, todoProgress, turnDoneText, truncate,
+  doneStatusText, escapeHtml, formatCost, formatDuration, htmlToPlain, mdToTelegramHtml, redact, splitMessage, statusText, todoProgress, turnDoneText, truncate,
 } from '../../../src/daemon/telegram/format'
 
 describe('redact', () => {
@@ -51,6 +51,29 @@ describe('text helpers', () => {
     expect(todoProgress([{ name: 'P', tasks: [{ content: 'a', status: 'completed' }, { content: 'b', status: 'in_progress' }, { content: 'c', status: 'pending' }] }]))
       .toBe('1/3 · b')
     expect(todoProgress([])).toBe('')
+  })
+})
+
+describe('markdown to Telegram HTML', () => {
+  test('converts bold, italic, inline code, links, headings and bullets; escapes the rest', () => {
+    expect(mdToTelegramHtml('**Checks:** run `a < b` *now*')).toBe('<b>Checks:</b> run <code>a &lt; b</code> <i>now</i>')
+    expect(mdToTelegramHtml('see [the MR](https://git.x/a?b=1&c=2)')).toBe('see <a href="https://git.x/a?b=1&amp;c=2">the MR</a>')
+    expect(mdToTelegramHtml('## Result\n- one\n* two')).toBe('<b>Result</b>\n• one\n• two')
+  })
+
+  test('keeps code blocks literal, including an unterminated one', () => {
+    expect(mdToTelegramHtml('x\n```ts\nconst a = **b** < 1\n```\ny')).toBe('x\n<pre>const a = **b** &lt; 1</pre>\ny')
+    expect(mdToTelegramHtml('```\ncut off <here')).toBe('<pre>cut off &lt;here</pre>')
+  })
+
+  test('leaves snake_case and lone asterisks alone', () => {
+    expect(mdToTelegramHtml('set some_var_name and 2 * 3 * 4')).toBe('set some_var_name and 2 * 3 * 4')
+  })
+
+  test('turn-done messages render markdown; htmlToPlain strips it back', () => {
+    const ev = { kind: 'turn_done' as const, summary: '**Fixed** it', fullText: '', costUsd: 0, durationMs: 0 }
+    expect(turnDoneText('j', ev)).toEndWith('<b>Fixed</b> it')
+    expect(htmlToPlain('<b>a &lt; b</b> &amp; c')).toBe('a < b & c')
   })
 })
 

@@ -110,6 +110,30 @@ const baseDetail = {
   costUsd: 0, contextPercent: null, timeline: [], todos: [], approvals: [], requests: [], subagents: [], currentTool: null,
 }
 
+describe('Mini App markdown', () => {
+  test('agent text renders bold, code, lists, code blocks and links as elements, not raw markdown', async () => {
+    const text = '**Checks:**\n- The new test fails on the old code (`present`).\n- Full suite: 679 passed.\n\n```\nnpm test\n```\nSee [the MR](https://git.snpb.app/x/-/merge_requests/3).'
+    const h = harness({ ...baseDetail, timeline: [{ at: 1, kind: 'assistant', text }] })
+    await h.initialRefresh
+    await h.app.open('s1')
+    const line = find(h.root, el => el.className.includes('assistant'))!
+    expect(find(line, el => el.tagName === 'strong')?.textContent).toBe('Checks:')
+    expect(find(line, el => el.tagName === 'ul')?.children.length).toBe(2)
+    expect(find(line, el => el.tagName === 'code' && el.textContent === 'present')).toBeDefined()
+    expect(find(line, el => el.tagName === 'pre')?.textContent).toBe('npm test')
+    expect(find(line, el => el.tagName === 'a')?.attrs.get('href')).toBe('https://git.snpb.app/x/-/merge_requests/3')
+    expect(line.textContent).not.toContain('**')
+  })
+
+  test('tool lines show the tool name and its argument separately', async () => {
+    const h = harness({ ...baseDetail, timeline: [{ at: 1, kind: 'tool', text: 'eval Close preview tab' }] })
+    await h.initialRefresh
+    await h.app.open('s1')
+    expect(find(h.root, el => el.className === 'tool-name')?.textContent).toBe('eval')
+    expect(find(h.root, el => el.className === 'tool-arg')?.textContent).toBe('Close preview tab')
+  })
+})
+
 describe('Mini App polling', () => {
   test('keeps a focused draft in place and restores an unfocused draft after redraw', async () => {
     const h = harness(baseDetail)

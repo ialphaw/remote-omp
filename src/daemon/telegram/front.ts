@@ -5,8 +5,10 @@ import { statusOf, type PendingRequest, type SessionRecord, type SessionRegistry
 import type { EditThrottle } from '../throttle'
 import type { TopicStore } from '../topics'
 import { TelegramError, type BotApi } from './api'
-import { doneStatusText, escapeHtml, historyRecapText, redact, splitMessage, statusText, truncate, turnDoneText } from './format'
+import { doneStatusText, escapeHtml, historyRecapText, htmlToPlain, redact, splitMessage, statusText, truncate, turnDoneText } from './format'
 import type { InlineKeyboard, TgCallbackQuery, TgMessage, TgUpdate } from './types'
+
+const isParseError = (err: unknown) => err instanceof TelegramError && err.code === 400 && /can't parse entities/i.test(err.description)
 
 export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const
 
@@ -380,15 +382,22 @@ export class TelegramFront implements FrontLike {
   }
 
   private async send(thread: number, text: string, o: SendOpts): Promise<number> {
-    const r = await this.d.api.call<{ message_id: number }>('sendMessage', {
-      chat_id: this.d.chatId,
-      message_thread_id: thread,
-      text: o.html ? text : redact(text),
-      ...(o.html ? { parse_mode: 'HTML' } : {}),
-      disable_notification: !o.notify,
-      ...(o.keyboard ? { reply_markup: { inline_keyboard: o.keyboard } } : {}),
-    })
-    return r.message_id
+    try {
+      const r = await this.d.api.call<{ message_id: number }>('sendMessage', {
+        chat_id: this.d.chatId,
+        message_thread_id: thread,
+        text: o.html ? text : redact(text),
+        ...(o.html ? { parse_mode: 'HTML' } : {}),
+        disable_notification: !o.notify,
+        ...(o.keyboard ? { reply_markup: { inline_keyboard: o.keyboard } } : {}),
+      })
+      return r.message_id
+    } catch (err) {
+      // Markdown converted from agent text can still nest tags in a way Telegram refuses; never lose the message.
+      if (!o.html || !isParseError(err)) throw err
+      this.log('Telegram rejected the HTML; resending as plain text')
+      return this.send(thread, htmlToPlain(text), { ...o, html: false })
+    }
   }
 
   private async sendRoot(text: string): Promise<void> {
@@ -407,6 +416,7 @@ export class TelegramFront implements FrontLike {
       return messageId
     } catch (err) {
       if (err instanceof TelegramError && err.description.includes('message is not modified')) return messageId
+      if (o.html && isParseError(err)) return this.edit(thread, messageId, htmlToPlain(text), { ...o, html: false })
       this.log(`edit failed (${err instanceof Error ? err.message : String(err)}); sending a new message`)
       return this.send(thread, text, { html: o.html, notify: false, keyboard: o.keyboard })
     }
