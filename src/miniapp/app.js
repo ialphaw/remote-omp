@@ -1,9 +1,10 @@
 'use strict'
 const tg = window.Telegram && window.Telegram.WebApp
-if (tg) { tg.ready(); tg.expand() }
+if (tg) { tg.ready(); tg.expand(); tg.setHeaderColor?.('#1d2027'); tg.setBackgroundColor?.('#16181d') }
 const initData = (tg && tg.initData) || ''
 const THINKING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh']
-const DOT = { working: '🟢', idle: '⚪', waiting: '❓', offline: '⚫' }
+const GLYPH = { working: '●', idle: '○', waiting: '?', offline: '×' }
+const STATE_TEXT = { idle: 'idle', waiting: 'needs you', offline: 'offline' }
 
 const state = { view: 'list', sessionId: null, tab: 'chat', sessions: [], detail: null, sheet: false, models: null, error: null, targetApplied: false, openSub: null, composerDraft: '', askDraftRequestId: null }
 
@@ -49,34 +50,53 @@ async function command(cmd, okText) {
 }
 
 const fmtCost = usd => `$${(usd || 0).toFixed(2)}`
-const ago = ms => { const s = Math.round((Date.now() - ms) / 1000); return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)}m ago` : `${Math.round(s / 3600)}h ago` }
+const ago = ms => { const s = Math.round((Date.now() - ms) / 1000); return s < 60 ? `${s}s` : s < 3600 ? `${Math.round(s / 60)}m` : `${Math.round(s / 3600)}h` }
+const elapsed = ms => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s` }
+const shortModel = m => String(m || '').split('/').pop()
+const meter = pct => { const n = Math.round(Math.min(100, Math.max(0, pct)) / 5); return `${'█'.repeat(n)}${'░'.repeat(20 - n)}` }
+const tilde = p => String(p || '').replace(/^\/Users\/[^/]+/, '~')
+const openPalette = () => { state.sheet = true; render() }
+
+function stateCell(d) {
+  if (d.status === 'working') return h('span', { class: 'state st-working' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), d.runStartedAt ? elapsed(Date.now() - d.runStartedAt) : 'working')
+  return h('span', { class: `state st-${d.status}` }, `${GLYPH[d.status] || ''} ${STATE_TEXT[d.status] || d.status}`)
+}
 
 function viewList() {
+  const n = state.sessions.length
+  const rows = state.sessions.map(s => h('button', { class: `ls-row st-${s.status}`, onclick: () => open(s.sessionId) },
+    h('span', { class: 'glyph' }, GLYPH[s.status] || ''),
+    h('span', {},
+      h('span', { class: 'ls-name' }, s.title),
+      s.currentTool ? h('span', { class: 'ls-sub cyan' }, `$ ${s.currentTool}`) : h('span', { class: 'ls-sub' }, tilde(s.cwd) || s.project)),
+    h('span', { class: 'ls-meta' }, h('span', {}, shortModel(s.model)), h('span', {}, `${fmtCost(s.costUsd)}  ${ago(s.lastActivity)}`))))
   return [
-    h('header', {}, h('h1', {}, 'OMP sessions')),
-    state.sessions.length === 0 ? h('p', { class: 'card muted' }, 'No remote sessions. Run /remote on in an OMP session.') : null,
-    ...state.sessions.map(s => h('div', { class: 'card session', onclick: () => open(s.sessionId) },
-      h('div', { class: 'row' }, h('b', {}, `${DOT[s.status] || ''} ${s.title}`), h('span', { class: 'muted' }, ago(s.lastActivity))),
-      h('div', { class: 'muted' }, `${s.project} · ${s.model}`),
-      h('div', { class: 'muted' }, `${fmtCost(s.costUsd)}${s.contextPercent == null ? '' : ` · ctx ${Math.round(s.contextPercent)}%`}${s.currentTool ? ` · 🔧 ${s.currentTool}` : ''}`),
-    )),
+    h('header', { class: 'bar' }, h('span', { class: 'tag' }, 'omp'), h('span', { class: 'meta' }, n === 1 ? '1 session' : `${n} sessions`)),
+    h('main', { class: 'ls' }, n ? rows : h('div', { class: 'empty' },
+      h('p', {}, 'Nothing is shared yet.'),
+      h('p', { class: 'cmd' }, h('span', { class: 'amber' }, '❯ '), '/remote on'),
+      h('p', { class: 'dim' }, 'Run it in an OMP session on your Mac and it shows up here.'))),
   ]
 }
 
 function viewRequest(d) {
   const out = []
-  for (const a of d.approvals) out.push(h('div', { class: 'card banner' }, `⏸ waiting for approval on Mac · ${a.toolName}`, h('div', {}, h('button', { class: 'danger', onclick: () => command({ kind: 'abort' }, '⏹ stopped') }, 'Stop'))))
+  for (const a of d.approvals) out.push(h('section', { class: 'req' },
+    h('div', { class: 'req-head' }, `approval waiting on Mac: ${a.toolName}`),
+    h('div', { class: 'req-body' }, h('p', { class: 'dim' }, 'Approve or deny it at the Mac. You can stop the turn from here.'),
+      h('button', { class: 'key stop', onclick: () => command({ kind: 'abort' }, 'Stopped') }, 'Stop turn'))))
   for (const r of d.requests) {
     if (r.kind === 'plan') {
-      out.push(h('div', { class: 'card banner' }, h('b', {}, `📋 ${r.title}`), h('pre', { class: 'plan' }, r.planContent),
-        h('div', { class: 'chips' }, ...r.choices.map(c => h('button', {
-          class: c.id === 'execute' ? 'primary' : '',
-          onclick: async () => {
-            let feedback
-            if (c.id === 'refine') { feedback = prompt('Feedback for the plan'); if (!feedback) return }
-            await command({ kind: 'resolve_plan', requestId: r.requestId, choice: c.id, feedback }, '✓ sent')
-          },
-        }, c.label)))))
+      out.push(h('section', { class: 'req' }, h('div', { class: 'req-head' }, `plan review: ${r.title}`),
+        h('div', { class: 'req-body' }, h('pre', { class: 'plan' }, r.planContent),
+          ...r.choices.map(c => h('button', {
+            class: c.id === 'execute' ? 'key go' : 'key',
+            onclick: async () => {
+              let feedback
+              if (c.id === 'refine') { feedback = prompt('Feedback for the plan'); if (!feedback) return }
+              await command({ kind: 'resolve_plan', requestId: r.requestId, choice: c.id, feedback }, 'Sent')
+            },
+          }, c.label)))))
       continue
     }
     const form = h('form', { oninput: () => { state.askDraftRequestId = r.requestId }, onchange: () => { state.askDraftRequestId = r.requestId }, onsubmit: async e => {
@@ -90,113 +110,141 @@ function viewRequest(d) {
       try {
         const ack = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/ask/${encodeURIComponent(r.requestId)}`, { values })
         if (ack.ok) state.askDraftRequestId = null
-        toast(ack.ok ? '✓ answered' : `✗ ${ack.error}`)
+        toast(ack.ok ? 'Answer sent' : `✗ ${ack.error}`)
       } catch (err) { toast(`✗ ${err.message}`) }
     } },
       ...r.form.intro.map(p => h('p', {}, p)),
-      ...r.form.fields.map(f => h('div', { class: 'field' }, h('b', {}, f.label), fieldInput(f))),
-      h('button', { class: 'primary', type: 'submit' }, 'Send answer'))
-    out.push(h('div', { class: 'card banner' }, h('b', {}, '❓ The agent asks'), form))
+      ...r.form.fields.map(f => h('div', { class: 'field' }, h('span', { class: 'field-label' }, f.label), fieldInput(f))),
+      h('button', { class: 'key go', type: 'submit' }, 'Send answer'))
+    out.push(h('section', { class: 'req' }, h('div', { class: 'req-head' }, 'the agent is asking you'), h('div', { class: 'req-body' }, form)))
   }
   return out
 }
 
 function fieldInput(f) {
   if (f.kind === 'radio' || f.kind === 'checkbox') {
-    return f.options.map(o => h('label', {}, h('input', { type: f.kind, name: f.name, value: o.value, checked: o.checked, required: f.kind === 'radio' && f.required }), ' ', o.label))
+    return f.options.map(o => h('label', {}, h('input', { type: f.kind, name: f.name, value: o.value, checked: o.checked, required: f.kind === 'radio' && f.required }), h('span', {}, o.label)))
   }
   if (f.kind === 'select') return h('select', { name: f.name, required: f.required }, ...f.options.map(o => h('option', { value: o.value, selected: o.checked }, o.label)))
   if (f.kind === 'textarea') return h('textarea', { name: f.name, rows: 3, required: f.required })
   return h('input', { type: f.kind === 'number' ? 'number' : 'text', name: f.name, value: f.value, required: f.required })
 }
 
+function logLine(i) {
+  if (i.kind === 'tool') {
+    const summary = i.text.replace(/\s+/g, ' ')
+    return h('details', { class: `line tool${i.isError ? ' error' : ''}` },
+      h('summary', {}, h('span', { class: 'pfx' }, '$'), summary.length > 120 ? `${summary.slice(0, 119)}…` : summary),
+      h('pre', { class: 'tool-full' }, i.text))
+  }
+  if (i.kind === 'user') return h('div', { class: 'line user' }, h('span', { class: 'pfx' }, '❯'), i.text)
+  if (i.kind === 'notice') return h('div', { class: `line notice${i.isError ? ' error' : ''}` }, h('span', { class: 'pfx' }, i.isError ? '!' : '#'), i.text)
+  return h('div', { class: `line assistant${i.isError ? ' error' : ''}` }, i.text)
+}
+
+function viewActivity(d) {
+  const tasks = d.todos.flatMap(p => p.tasks)
+  const done = tasks.filter(t => t.status === 'completed').length
+  const SUB = { running: '●', done: '✓', failed: '×' }
+  return h('main', { class: 'pane' },
+    h('h2', {}, 'Running now'),
+    h('div', { class: d.currentTool ? 'cyan' : 'dim' }, d.currentTool ? `$ ${d.currentTool}` : 'nothing'),
+    h('h2', {}, tasks.length ? `Todos ${done}/${tasks.length}` : 'Todos'),
+    tasks.length === 0 ? h('div', { class: 'dim' }, 'no todo list') : null,
+    ...tasks.map(t => {
+      const kind = t.status === 'completed' ? 'done' : t.status === 'in_progress' ? 'doing' : ''
+      return h('div', { class: `todo ${kind}` }, h('span', {}, kind === 'done' ? '[x]' : kind === 'doing' ? '[>]' : '[ ]'), h('span', {}, t.content))
+    }),
+    h('h2', {}, `Subagents ${d.subagents.length}`),
+    d.subagents.length === 0 ? h('div', { class: 'dim' }, 'none spawned') : null,
+    ...d.subagents.map(s => h('button', { class: `sub st-${s.status === 'running' ? 'working' : s.status === 'failed' ? 'offline' : 'idle'}`, onclick: () => { state.openSub = state.openSub === s.id ? null : s.id; render() } },
+      h('span', { class: 'sub-row' }, h('span', { class: 'glyph' }, SUB[s.status] || ''), h('span', {}, s.id), h('span', { class: 'dim' }, shortModel(s.model))),
+      s.activity ? h('span', { class: 'sub-act' }, `$ ${s.activity}`) : null,
+      state.openSub === s.id ? h('span', { class: 'sub-log' }, s.timeline.length ? s.timeline.join('\n\n') : 'no replies yet') : null)))
+}
+
+function viewInfo(d) {
+  const kv = (k, v) => h('div', { class: 'kv' }, h('span', { class: 'k' }, `${k}: `), h('span', {}, v))
+  return h('main', { class: 'pane' },
+    h('h2', {}, 'Session'),
+    kv('Model', d.model), kv('Thinking', d.thinking), kv('Modes', d.modes), kv('Cost', fmtCost(d.costUsd)),
+    d.tokens == null ? null : kv('Tokens', `${d.tokens}${d.contextWindow == null ? '' : ` / ${d.contextWindow}`}`),
+    kv('Folder', tilde(d.cwd)),
+    d.contextPercent == null ? null : h('div', {}, h('h2', {}, `Context ${Math.round(d.contextPercent)}%`), h('div', { class: 'meter' }, meter(d.contextPercent))))
+}
+
 function viewSession() {
   const d = state.detail
-  if (!d) return [h('header', {}, h('button', { onclick: back }, '‹'), h('h1', {}, 'Loading…'))]
-  const header = h('header', {},
-    h('button', { onclick: back }, '‹'),
-    h('h1', {}, `${DOT[d.status] || ''} ${d.title}`),
-    h('button', { onclick: () => { state.sheet = true; render() } }, '⚙︎'))
-  const tabs = h('div', { class: 'tabs' }, ...['chat', 'activity', 'info'].map(t => h('button', { class: state.tab === t ? 'active' : '', onclick: () => { state.tab = t; render() } }, t[0].toUpperCase() + t.slice(1))))
+  if (!d) return [h('header', { class: 'bar' }, h('button', { class: 'back', onclick: back, 'aria-label': 'Back' }, '‹'), h('span', { class: 'meta' }, 'connecting…'))]
+  const header = h('header', { class: 'bar' },
+    h('button', { class: 'back', onclick: back, 'aria-label': 'Back' }, '‹'),
+    h('span', { class: 'tag' }, d.title),
+    stateCell(d),
+    h('span', { class: 'grow' }),
+    d.contextPercent == null ? null : h('span', { class: 'meta' }, `ctx ${Math.round(d.contextPercent)}%`),
+    h('button', { class: 'palette-btn', onclick: openPalette, 'aria-label': 'Commands' }, ':'))
   let body
   if (state.tab === 'chat') {
-    body = h('div', { class: 'timeline' },
-      ...d.timeline.map(i => {
-        const className = `item ${i.kind}${i.isError ? ' error' : ''}`
-        if (i.kind !== 'tool') return h('div', { class: className }, i.text)
-        const summary = i.text.replace(/\s+/g, ' ')
-        return h('details', { class: className },
-          h('summary', {}, summary.length > 120 ? `${summary.slice(0, 119)}…` : summary),
-          h('pre', { class: 'tool-full' }, i.text))
-      }),
-      d.status === 'working' ? h('div', { class: 'item notice' }, `⏳ working${d.currentTool ? ` · 🔧 ${d.currentTool}` : ''}`) : null)
-  } else if (state.tab === 'activity') {
-    const tasks = d.todos.flatMap(p => p.tasks.map(t => ({ ...t, phase: p.name })))
-    const SUB = { running: '🟢', done: '✔', failed: '✗' }
-    body = h('div', {},
-      h('div', { class: 'card' }, h('b', {}, 'Current tool'), h('div', { class: 'muted' }, d.currentTool || '—')),
-      h('div', { class: 'card' }, h('b', {}, `Todos ${tasks.filter(t => t.status === 'completed').length}/${tasks.length}`),
-        ...tasks.map(t => h('div', {}, `${t.status === 'completed' ? '☑' : t.status === 'in_progress' ? '▶' : '☐'} ${t.content}`))),
-      h('div', { class: 'card' }, h('b', {}, `Subagents (${d.subagents.length})`),
-        d.subagents.length === 0 ? h('div', { class: 'muted' }, '—') : null,
-        ...d.subagents.map(s => h('div', { class: 'session', onclick: () => { state.openSub = state.openSub === s.id ? null : s.id; render() } },
-          h('div', { class: 'row' }, h('span', {}, `${SUB[s.status] || ''} ${s.id}`), h('span', { class: 'muted' }, s.model)),
-          s.activity ? h('div', { class: 'muted' }, `🔧 ${s.activity}`) : null,
-          state.openSub === s.id ? h('div', {}, ...(s.timeline.length ? s.timeline.map(t => h('div', { class: 'item assistant' }, t)) : [h('div', { class: 'muted' }, 'no replies yet')])) : null))))
-  } else {
-    body = h('div', { class: 'card' },
-      h('div', {}, `Model: ${d.model}`), h('div', {}, `Thinking: ${d.thinking}`), h('div', {}, `Modes: ${d.modes}`),
-      h('div', {}, `Cost: ${fmtCost(d.costUsd)}`),
-      d.tokens == null ? null : h('div', {}, `Tokens: ${d.tokens}${d.contextWindow == null ? '' : ` / ${d.contextWindow}`}`),
-      h('div', { class: 'muted' }, d.cwd),
-      d.contextPercent == null ? null : h('div', {}, `Context ${Math.round(d.contextPercent)}%`, h('div', { class: 'bar' }, h('div', { style: `width:${Math.min(100, d.contextPercent)}%` }))))
-  }
+    body = h('main', { class: 'log' },
+      d.timeline.length === 0 ? h('div', { class: 'line log-empty' }, 'No messages yet. Type a prompt below.') : null,
+      ...d.timeline.map(logLine),
+      d.status === 'working' ? h('div', { class: 'line live' }, h('span', { class: 'pfx spin', 'aria-hidden': 'true' }), d.currentTool ? `$ ${d.currentTool}` : 'thinking') : null)
+  } else body = state.tab === 'activity' ? viewActivity(d) : viewInfo(d)
+  const offline = d.status === 'offline'
   const input = h('textarea', {
-    placeholder: d.status === 'offline' ? 'Session offline' : (d.status === 'working' ? 'Steer the running turn…' : 'Prompt…'),
-    disabled: d.status === 'offline',
+    rows: 1,
+    'aria-label': 'Prompt',
+    placeholder: offline ? 'session offline' : (d.status === 'working' ? 'steer the running turn' : 'prompt'),
+    disabled: offline,
     oninput: e => { state.composerDraft = e.target.value },
   })
   input.value = state.composerDraft
-  const composer = h('div', { class: 'composer' }, input, h('button', { class: 'primary', disabled: d.status === 'offline', onclick: async () => {
+  const send = async () => {
     const text = input.value.trim()
     if (!text) return
     input.value = ''
     state.composerDraft = ''
-    await command({ kind: 'prompt', text }, d.status === 'working' ? '↪ steered' : '▶ sent')
-  } }, 'Send'))
-  return [header, ...viewRequest(d), tabs, body, composer, state.sheet ? viewSheet(d) : null]
+    await command({ kind: 'prompt', text }, d.status === 'working' ? 'Steered' : 'Sent')
+  }
+  const dock = h('footer', { class: 'dock' },
+    h('nav', { class: 'panes' }, ...['chat', 'activity', 'info'].map(t => h('button', { class: state.tab === t ? 'on' : '', onclick: () => { state.tab = t; render() } }, t))),
+    h('div', { class: 'composer' }, h('span', { class: 'pfx' }, '❯'), input, h('button', { class: 'send', disabled: offline, onclick: send, 'aria-label': 'Send' }, '⏎')))
+  return [header, ...viewRequest(d), body, dock, state.sheet ? viewSheet(d) : null]
 }
 
 function viewSheet(d) {
   const close = () => { state.sheet = false; render() }
   if (!state.models) api(`/api/sessions/${encodeURIComponent(state.sessionId)}/command`, { command: { kind: 'list_models' } })
     .then(a => { state.models = a.ok ? a.data.models : []; render() }).catch(() => { state.models = [] })
-  const planOn = d.modes.split(',').includes('plan')
-  return h('div', { class: 'sheet', onclick: e => { if (e.target === e.currentTarget) close() } }, h('div', {},
+  const modes = d.modes.split(',')
+  const planOn = modes.includes('plan')
+  const loopOn = modes.includes('loop')
+  return h('div', { class: 'sheet', onclick: e => { if (e.target === e.currentTarget) close() } }, h('div', { class: 'palette' },
+    h('div', { class: 'palette-head' }, h('span', { class: 'amber' }, ': commands'), h('button', { class: 'key', onclick: close }, 'Close')),
     h('h3', {}, 'Model'),
-    state.models ? h('select', { onchange: e => command({ kind: 'set_model', spec: e.target.value }) },
-      ...state.models.map(m => h('option', { value: m, selected: m === d.model }, m))) : h('div', { class: 'muted' }, 'loading…'),
+    state.models ? h('select', { onchange: e => command({ kind: 'set_model', spec: e.target.value }, 'Model switched') },
+      ...state.models.map(m => h('option', { value: m, selected: m === d.model }, m))) : h('div', { class: 'dim' }, 'loading models…'),
     h('h3', {}, 'Thinking'),
-    h('div', { class: 'chips' }, ...THINKING.map(l => h('button', { class: l === d.thinking ? 'active' : '', onclick: () => command({ kind: 'set_thinking', level: l }) }, l))),
+    h('div', {}, ...THINKING.map(l => h('button', { class: l === d.thinking ? 'key on' : 'key', onclick: () => command({ kind: 'set_thinking', level: l }, `Thinking ${l}`) }, l))),
     h('h3', {}, 'Modes'),
-    h('div', { class: 'chips' },
-      h('button', { class: planOn ? 'active' : '', onclick: () => command({ kind: 'mode', request: { mode: 'plan', action: planOn ? 'exit' : 'enter' } }) }, 'Plan'),
-      h('button', { onclick: () => { const o = prompt('Goal objective'); if (o) command({ kind: 'mode', request: { mode: 'goal', action: 'enter', objective: o } }) } }, 'Goal…'),
-      h('button', { onclick: () => command({ kind: 'mode', request: { mode: 'goal', action: 'pause' } }) }, 'Pause goal'),
-      h('button', { onclick: () => command({ kind: 'mode', request: { mode: 'goal', action: 'drop' } }) }, 'Drop goal'),
-      h('button', { onclick: () => { const p = prompt('Loop prompt (optional)'); if (p !== null) command({ kind: 'mode', request: p ? { mode: 'loop', action: 'enter', prompt: p } : { mode: 'loop', action: 'enter' } }, '🔁 loop on') } }, 'Loop…'),
-      h('button', { onclick: () => command({ kind: 'mode', request: { mode: 'loop', action: 'exit' } }, '🔁 loop off') }, 'Stop loop')),
+    h('div', {},
+      h('button', { class: planOn ? 'key on' : 'key', onclick: () => command({ kind: 'mode', request: { mode: 'plan', action: planOn ? 'exit' : 'enter' } }, planOn ? 'Plan mode off' : 'Plan mode on') }, planOn ? 'Leave plan' : 'Plan'),
+      h('button', { class: 'key', onclick: () => { const o = prompt('Goal objective'); if (o) command({ kind: 'mode', request: { mode: 'goal', action: 'enter', objective: o } }, 'Goal set') } }, 'Set goal'),
+      h('button', { class: 'key', onclick: () => command({ kind: 'mode', request: { mode: 'goal', action: 'pause' } }, 'Goal paused') }, 'Pause goal'),
+      h('button', { class: 'key', onclick: () => command({ kind: 'mode', request: { mode: 'goal', action: 'drop' } }, 'Goal dropped') }, 'Drop goal'),
+      loopOn
+        ? h('button', { class: 'key on', onclick: () => command({ kind: 'mode', request: { mode: 'loop', action: 'exit' } }, 'Loop stopped') }, 'Stop loop')
+        : h('button', { class: 'key', onclick: () => { const p = prompt('Loop prompt (optional)'); if (p !== null) command({ kind: 'mode', request: p ? { mode: 'loop', action: 'enter', prompt: p } : { mode: 'loop', action: 'enter' } }, 'Loop started') } }, 'Loop')),
     h('h3', {}, 'Session'),
-    h('div', { class: 'chips' },
-      h('button', { onclick: () => { const f = prompt('Compact focus (optional)') ?? null; if (f !== null) command(f ? { kind: 'compact', focus: f } : { kind: 'compact' }, '🗜 compacting…') } }, 'Compact'),
-      h('button', { class: 'danger', onclick: () => command({ kind: 'abort' }, '⏹ stopped') }, 'Stop'),
-      h('button', { class: 'danger', onclick: () => { if (confirm('Turn remote off for this session?')) command({ kind: 'remote_off' }, '📴 remote off').then(back) } }, 'Remote off')),
-    h('div', { style: 'margin-top:12px' }, h('button', { onclick: close }, 'Close'))))
+    h('div', {},
+      h('button', { class: 'key', onclick: () => { const f = prompt('Compact focus (optional)') ?? null; if (f !== null) command(f ? { kind: 'compact', focus: f } : { kind: 'compact' }, 'Compacting') } }, 'Compact'),
+      h('button', { class: 'key stop', onclick: () => command({ kind: 'abort' }, 'Stopped') }, 'Stop turn'),
+      h('button', { class: 'key stop', onclick: () => { if (confirm('Turn remote off for this session?')) command({ kind: 'remote_off' }, 'Remote off').then(back) } }, 'Remote off'))))
 }
 
 function render() {
   const app = document.getElementById('app')
-  const nodes = state.error ? [h('p', { class: 'card' }, `⚠️ ${state.error}`)] : state.view === 'list' ? viewList() : viewSession()
+  const nodes = state.error ? [h('header', { class: 'bar' }, h('span', { class: 'tag' }, 'omp')), h('p', { class: 'err' }, `! ${state.error}`)] : state.view === 'list' ? viewList() : viewSession()
   app.replaceChildren(...nodes.filter(Boolean))
   if (tg && tg.BackButton) { if (state.view === 'session') tg.BackButton.show(); else tg.BackButton.hide() }
 }
