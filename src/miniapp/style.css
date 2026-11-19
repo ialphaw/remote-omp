@@ -619,6 +619,27 @@ html, body { background: #e6f0fc; }
 .job-intent { display: block; padding: 4px 0 0 20px; color: var(--ink); font-size: 13px; }
 .job-label { margin: 6px 0 0 20px; padding: 7px 9px; overflow-x: auto; border-radius: 8px; background: #f2f8fd; color: var(--tool-ink); font: 11.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
 
+/* While typing (keyboard open) the dock is just the message box, so the chat keeps the space above the keyboard;
+   a ⌄ button in the box closes the keyboard (tapping the chat does too). */
+.dock.typing > .job-strip, .dock.typing > .agent-strip, .dock.typing > .todo-strip, .dock.typing > .chips { display: none; }
+.dock.typing { padding-top: 6px; }
+.kbd-hide { display: none; }
+.dock.typing .kbd-hide {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin-left: -6px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(59 130 196 / .1);
+  color: #2f6fb0;
+  font-size: 20px;
+  line-height: 1;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }

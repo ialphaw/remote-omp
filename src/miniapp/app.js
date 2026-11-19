@@ -242,7 +242,8 @@ function buildSession() {
     h('div', { class: 'session-name' }, stateDot('idle'),
       h('span', { class: 'title-block' }, h('span', { class: 'title' }, 'Connecting…'), h('span', { class: 'status-line' }))),
     h('button', { class: 'info', onclick: () => setSheet('info'), 'aria-label': 'Session info' }, h('span', { class: 'ring-label' }, 'ⓘ')))
-  const scroller = h('main', { class: 'scroller session-scroller' },
+  // Touching the chat while typing hides the keyboard, like Telegram: the conversation gets the screen back.
+  const scroller = h('main', { class: 'scroller session-scroller', onpointerdown: () => hideKeyboard() },
     h('div', { class: 'error-slot' }),
     h('div', { class: 'stale-slot' }),
     h('div', { class: 'chat' }, h('div', { class: 'msg note chat-empty' }, 'Connecting to this session…')),
@@ -255,7 +256,17 @@ function buildSession() {
       e.target.style.height = 'auto'
       e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`
     },
-    onfocus: () => setTimeout(scrollToEnd, 50),
+    // While typing, the dock shrinks to the message box: strips and chips hide so the chat keeps the space above
+    // the keyboard. The class is removed a moment after blur, so the layout does not jump under a tapped button.
+    onfocus: () => {
+      clearTimeout(elements.typingTimer)
+      dock.className = 'dock typing'
+      setTimeout(scrollToEnd, 50)
+    },
+    onblur: () => {
+      clearTimeout(elements.typingTimer)
+      elements.typingTimer = setTimeout(() => { dock.className = 'dock' }, 150)
+    },
     // Desktop (fine pointer): Enter sends, Shift+Enter is a new line. Phones keep Enter as a new line and use the send button.
     onkeydown: e => {
       if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return
@@ -265,7 +276,11 @@ function buildSession() {
     },
   })
   input.value = state.composerDraft
+  /** Closes the on-screen keyboard (blurs the message box) if it is open. */
+  const hideKeyboard = () => { if (document.activeElement === input) input.blur() }
   const sendButton = h('button', { class: 'send', 'aria-label': 'Send', onclick: () => sendPrompt() }, '↑')
+  // Only while typing: closes the keyboard. pointerdown + preventDefault so the tap itself does not refocus the box.
+  const hideButton = h('button', { class: 'kbd-hide', 'aria-label': 'Hide keyboard', onpointerdown: e => { e.preventDefault(); hideKeyboard() } }, '⌄')
   // Shown when the session has an OMP todo list: progress plus the current task; tap for the whole list.
   const todoStrip = h('button', { class: 'todo-strip', hidden: true, onclick: () => setSheet('todos'), 'aria-label': 'Todo list' })
   // Shown while subagents run: how many, and what the newest one is doing; tap for all of them.
@@ -277,7 +292,7 @@ function buildSession() {
     agentStrip,
     todoStrip,
     chips,
-    h('div', { class: 'composer' }, input, sendButton))
+    h('div', { class: 'composer' }, hideButton, input, sendButton))
   app.replaceChildren(header, scroller, dock)
   elements.view = 'session'
   elements.header = header

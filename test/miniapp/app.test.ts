@@ -441,6 +441,25 @@ describe('Mini App polling and composer', () => {
     expect(find(h.root, el => el.className === 'msg user pending')).toBeUndefined()
   })
 
+  test('while typing the dock is only the message box, and touching the chat or ⌄ closes the keyboard', async () => {
+    const h = harness({ ...baseDetail, status: 'working', todos: [{ name: 'p', tasks: [{ content: 'x', status: 'in_progress' }] }] })
+    await h.initialRefresh
+    await h.app.open('s1')
+    const dock = find(h.root, el => el.className.startsWith('dock'))!
+    const input = find(h.root, el => el.tagName === 'textarea' && el.parentNode?.className === 'composer')!
+    let blurs = 0
+    Object.assign(input, { blur: () => { blurs++ } })
+    fire(input, 'focus')
+    expect(dock.className).toBe('dock typing')
+    h.document.activeElement = input
+    fire(h.scroller, 'pointerdown')
+    fire(find(h.root, el => el.className === 'kbd-hide')!, 'pointerdown')
+    expect(blurs).toBe(2)
+    h.document.activeElement = h.body
+    fire(h.scroller, 'pointerdown')
+    expect(blurs).toBe(2)
+  })
+
   test('keeps composer identity and draft during polling', async () => {
     const h = harness(baseDetail)
     await h.initialRefresh
