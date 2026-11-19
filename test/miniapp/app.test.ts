@@ -405,6 +405,42 @@ describe('Mini App todo list', () => {
 })
 
 describe('Mini App polling and composer', () => {
+  test('a sent prompt shows at once as "Sending…", then gives way to the real message', async () => {
+    const routes: Record<string, unknown> = { '/api/sessions/s1/command': { ok: true } }
+    const h = harness(baseDetail, routes)
+    await h.initialRefresh
+    await h.app.open('s1')
+    const input = find(h.root, el => el.tagName === 'textarea' && el.parentNode?.className === 'composer')!
+    input.value = 'deploy it'
+    routes['/api/sessions/s1'] = { ...baseDetail, timeline: [{ id: 1, at: 1, kind: 'user', text: 'deploy it' }] }
+    const pendingNow = () => all(h.root, el => el.className === 'msg user pending')
+    fire(find(h.root, el => el.className === 'send')!, 'click')
+    expect(pendingNow().map(el => el.textContent)).toEqual(['deploy itSending…'])
+    for (let i = 0; i < 50; i++) await Promise.resolve()
+    expect(pendingNow()).toEqual([])
+    expect(all(h.root, el => el.className === 'msg user').map(el => el.textContent)).toEqual(['deploy it'])
+    expect(h.toast.textContent).not.toBe('Sent')
+  })
+
+  test('a prompt that could not be sent stays as "Not sent", and a tap sends it again', async () => {
+    const routes: Record<string, unknown> = { '/api/sessions/s1/command': new Error('offline') }
+    const h = harness(baseDetail, routes)
+    await h.initialRefresh
+    await h.app.open('s1')
+    const input = find(h.root, el => el.tagName === 'textarea' && el.parentNode?.className === 'composer')!
+    input.value = 'deploy it'
+    fire(find(h.root, el => el.className === 'send')!, 'click')
+    for (let i = 0; i < 50; i++) await Promise.resolve()
+    const failed = find(h.root, el => el.className === 'msg user failed')!
+    expect(failed.textContent).toBe('deploy itNot sent · tap to retry')
+    routes['/api/sessions/s1/command'] = { ok: true }
+    fire(failed, 'click')
+    expect(find(h.root, el => el.className === 'msg user failed')).toBeUndefined()
+    expect(find(h.root, el => el.className === 'msg user pending')).toBeDefined()
+    for (let i = 0; i < 50; i++) await Promise.resolve()
+    expect(find(h.root, el => el.className === 'msg user pending')).toBeUndefined()
+  })
+
   test('keeps composer identity and draft during polling', async () => {
     const h = harness(baseDetail)
     await h.initialRefresh

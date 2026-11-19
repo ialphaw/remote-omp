@@ -17,7 +17,7 @@ const state = {
   view: 'list', sessionId: null, sessions: [], detail: null, sheet: null, models: null,
   modelLoading: false, error: null, targetApplied: false, openSub: null,
   composerDraft: '', askDraftRequestId: null, openTools: new Set(), toolBodies: new Map(),
-  toolLoading: new Set(), stickToEnd: false, rev: null,
+  toolLoading: new Set(), stickToEnd: false, rev: null, pending: [],
   homeCards: new Map(), chatNodes: new Map(), chatSignatures: new Map(), chatOrder: [],
   liveSignature: '', requestSignature: null, sheetSignature: null,
 }
@@ -73,10 +73,11 @@ function toast(text) {
   toast.timer = setTimeout(() => { t.hidden = true }, 2500)
 }
 
+/** `okText` null: no toast on success (the result is already visible, e.g. a sent prompt). */
 async function command(cmd, okText) {
   try {
     const ack = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/command`, { command: cmd })
-    toast(ack.ok ? (okText || '✓') : `✗ ${ack.error || 'failed'}`)
+    if (!ack.ok || okText !== null) toast(ack.ok ? (okText || '✓') : `✗ ${ack.error || 'failed'}`)
     if (tg?.HapticFeedback) tg.HapticFeedback.notificationOccurred(ack.ok ? 'success' : 'error')
     await refresh()
     return ack
@@ -337,7 +338,46 @@ function sendPrompt() {
   elements.input.value = ''
   elements.input.style.height = 'auto'
   state.composerDraft = ''
-  return command({ kind: 'prompt', text }, state.detail?.status === 'working' ? 'Steered' : 'Sent')
+  return deliverPrompt(text)
+}
+
+const userCount = (d, text) => (d?.timeline || []).filter(i => i.kind === 'user' && i.text === text).length
+
+/**
+ * The prompt shows at once as a "Sending…" bubble: the Mac takes a second or two to confirm it. The bubble goes away
+ * when the real message arrives (poll or ack); if sending fails it stays, marked "Not sent", and a tap resends it.
+ */
+async function deliverPrompt(text) {
+  const status = h('span', { class: 'msg-status' }, state.detail?.status === 'working' ? 'Steering…' : 'Sending…')
+  const pending = { text, before: userCount(state.detail, text), node: h('div', { class: 'msg user pending' }, h('div', { class: 'bubble' }, text), status) }
+  state.pending.push(pending)
+  placePending()
+  scrollToEnd()
+  const ack = await command({ kind: 'prompt', text }, null)
+  if (ack?.ok) return dropPending(pending)
+  pending.failed = true
+  pending.node.className = 'msg user failed'
+  status.textContent = 'Not sent · tap to retry'
+  pending.node.addEventListener('click', () => {
+    dropPending(pending)
+    deliverPrompt(text)
+  })
+}
+
+function dropPending(p) {
+  p.node.remove()
+  state.pending = state.pending.filter(x => x !== p)
+}
+
+/** Pending bubbles stay last in the chat (above the live line); ones whose real message arrived are removed. */
+function placePending() {
+  if (!elements.chat) return
+  for (const p of [...state.pending]) {
+    if (!p.failed && userCount(state.detail, p.text) > p.before) { dropPending(p); continue }
+    const anchor = elements.liveNode && elements.liveNode.parentNode === elements.chat ? elements.liveNode : null
+    if (p.node.nextSibling !== anchor || p.node.parentNode !== elements.chat) elements.chat.insertBefore(p.node, anchor)
+  }
+  if (state.pending.length && elements.chatEmpty.parentNode === elements.chat) elements.chatEmpty.remove()
 }
 
 /**
@@ -581,7 +621,9 @@ function patchChat(d) {
     state.chatOrder = ids
   }
 
-  return patchLive(d) || changed
+  const live = patchLive(d)
+  placePending()
+  return live || changed
 }
 
 /** The "what is happening now" line under the chat. Returns true when a line appeared or disappeared. */
@@ -1134,6 +1176,7 @@ function open(id) {
   state.modelLoading = false
   state.composerDraft = ''
   state.askDraftRequestId = null
+  state.pending = []
   state.sheet = null
   state.stickToEnd = true
   state.chatNodes = new Map()
@@ -1153,6 +1196,7 @@ function back() {
   state.sheet = null
   state.composerDraft = ''
   state.askDraftRequestId = null
+  state.pending = []
   state.stickToEnd = false
   render()
   return refresh()

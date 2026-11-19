@@ -37,8 +37,8 @@ export interface Host {
   /** Cost of the session so far in USD (OMP `sessionManager.getUsageStatistics().cost`). */
   sessionCost(): number
   remoteOff(): void
-  /** OMP's background jobs, running and recently finished (subagent jobs excluded); empty when unavailable. */
-  jobs(): JobSnapshot[]
+  /** OMP's background and subagent (`task`) jobs, running and recently finished; null when OMP cannot say. */
+  jobs(): JobSnapshot[] | null
 }
 
 export interface AgentMessageLike {
@@ -195,10 +195,14 @@ interface PendingPlan {
   payload: RequestPayload
 }
 
-/** One background job as OMP's AsyncJobManager reports it. */
-export type JobSnapshot = JobInfo & { status: 'running' | FinishedJob['status']; endedAt?: number }
+/** One job as OMP's AsyncJobManager reports it; `agentId` is set on `task` (subagent) jobs. */
+export type JobSnapshot = JobInfo & { status: 'running' | FinishedJob['status']; endedAt?: number; agentId?: string }
 
 const JOB_LABEL_MAX = 300
+/** A subagent younger than this is not ended for lacking a job: its job may not be listed yet. */
+const SUBAGENT_GRACE_MS = 10_000
+/** OMP's id for the main agent (`ctx.agent.parentId` of top-level subagents, `ownerId` of their jobs). */
+const MAIN_AGENT = 'Main'
 
 export class RemoteController {
   private runStartedAt: number | null = null
@@ -211,7 +215,8 @@ export class RemoteController {
   private compactingFrom: number | null = null
   /** Background jobs last reported as running, by id; their signature avoids resending an unchanged list. */
   private jobsRunning = new Map<string, JobInfo>()
-  private jobsSignature: string | null = null
+  /** The daemon starts each session with no jobs, so an empty list never needs sending. */
+  private jobsSignature = '[]'
 
   constructor(
     private readonly host: Host,
@@ -242,9 +247,14 @@ export class RemoteController {
   /**
    * Reports background jobs: the running list whenever it changes, plus each job that stopped running since the last
    * report (so the phone can say "done" or "failed"). Called on a timer and before a turn's end.
+   * Also ends subagents OMP no longer runs: a subagent that is cancelled or killed can end without `agent_end`, and
+   * would otherwise count as running forever. Each subagent runs as a `task` job whose agentId is the subagent id.
    */
   syncJobs(): void {
-    const jobs = this.host.jobs()
+    const all = this.host.jobs()
+    if (!all) return
+    this.endVanishedSubagents(all.filter(j => j.type === 'task'))
+    const jobs = all.filter(j => j.type !== 'task')
     const byId = new Map(jobs.map(j => [j.id, j]))
     const info = (j: JobSnapshot): JobInfo => ({
       id: j.id, type: j.type, label: cap(j.label, JOB_LABEL_MAX), owner: j.owner, startedAt: j.startedAt,
@@ -263,6 +273,23 @@ export class RemoteController {
     if (signature === this.jobsSignature && finished.length === 0) return
     this.jobsSignature = signature
     this.event({ kind: 'jobs', running, finished })
+  }
+
+  private endVanishedSubagents(tasks: JobSnapshot[]): void {
+    const now = this.now()
+    for (const s of [...this.subagents.values()]) {
+      // The main session's snapshot lists only jobs it owns: nested subagents' jobs belong to their parent subagent.
+      if (s.parentId !== MAIN_AGENT) continue
+      const job = tasks.find(t => (t.agentId ?? t.id) === s.id)
+      if (job?.status === 'running') continue
+      // Just started: OMP may not list its job yet.
+      if (!job && now - s.startedAt < SUBAGENT_GRACE_MS) continue
+      s.status = job?.status === 'failed' || job?.status === 'cancelled' ? 'failed' : 'done'
+      s.activity = ''
+      s.endedAt = job?.endedAt ?? now
+      this.event({ kind: 'subagent', agent: { ...s } })
+      this.subagents.delete(s.id)
+    }
   }
 
   resendPending(): void {

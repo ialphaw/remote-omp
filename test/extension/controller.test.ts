@@ -328,19 +328,51 @@ describe('background jobs', () => {
     expect(sent.flatMap(m => m.type === 'event' ? [m.event.kind] : []).slice(-2)).toEqual(['jobs', 'turn_done'])
   })
 
-  test('reads OMP job snapshots: skips subagent (task) jobs and unknown shapes, keeps the caption and who started each one', () => {
+  test('reads OMP job snapshots: keeps subagent (task) jobs with their agent id, the caption, and who started each one', () => {
     const jobs = readJobs({
       running: [
         { id: 'bg_1', type: 'bash', status: 'running', label: 'sleep 45', intent: 'Build', caption: 'BUILD: Run build', startTime: 5, ownerId: 'Main', command: 'sleep 45' },
-        { id: 'bg_2', type: 'task', status: 'running', label: 'Smoke', startTime: 6, ownerId: 'Main' },
+        { id: 'Smoke', type: 'task', status: 'running', label: 'Smoke', startTime: 6, ownerId: 'Main', agentId: 'Smoke' },
         { id: 4, type: 'bash', status: 'running' },
       ],
       recent: [{ id: 'bg_3', type: 'eval', status: 'completed', label: 'py', startTime: 7, endTime: 9, ownerId: 'S7Smoke' }],
     })
     expect(jobs).toEqual([
       { id: 'bg_1', type: 'bash', label: 'sleep 45', intent: 'Build', caption: 'BUILD: Run build', owner: 'Main', startedAt: 5, status: 'running' },
+      { id: 'Smoke', type: 'task', label: 'Smoke', owner: 'Main', startedAt: 6, status: 'running', agentId: 'Smoke' },
       { id: 'bg_3', type: 'eval', label: 'py', owner: 'S7Smoke', startedAt: 7, status: 'completed', endedAt: 9 },
     ])
-    expect(readJobs(null)).toEqual([])
+    expect(readJobs(null)).toBeNull()
+  })
+
+  test('subagent jobs are not background jobs, and a subagent whose job stopped is ended even without agent_end', () => {
+    let now = 1_000
+    const task = (id: string, status: JobSnapshot['status']) => ({ id, type: 'task', label: id, owner: 'Main', startedAt: 1_000, status, agentId: id })
+    let jobs: JobSnapshot[] = [task('A', 'running'), task('B', 'running')]
+    const { host } = fakeHost({ jobs: () => jobs })
+    const c = new RemoteController(host, send, () => now)
+    c.onSubagentStart({ id: 'A', name: 'task', parentId: 'Main' }, 'm')
+    c.onSubagentStart({ id: 'B', name: 'task', parentId: 'Main' }, 'm')
+    c.onSubagentStart({ id: 'Nested', name: 'task', parentId: 'A' }, 'm')
+    now = 60_000
+    c.syncJobs()
+    expect(jobEvents()).toEqual([])
+    jobs = [task('A', 'running'), { ...task('B', 'cancelled'), endedAt: 50_000 }]
+    c.syncJobs()
+    const ends = sent.flatMap(m => m.type === 'event' && m.event.kind === 'subagent' && m.event.agent.status !== 'running' ? [m.event.agent] : [])
+    expect(ends.map(a => [a.id, a.status, a.endedAt])).toEqual([['B', 'failed', 50_000]])
+  })
+
+  test('a subagent that just started is not ended while OMP has not listed its job yet', () => {
+    let now = 1_000
+    const { host } = fakeHost({ jobs: () => [] })
+    const c = new RemoteController(host, send, () => now)
+    c.onSubagentStart({ id: 'A', name: 'task', parentId: 'Main' }, 'm')
+    now = 3_000
+    c.syncJobs()
+    expect(sent.filter(m => m.type === 'event' && m.event.kind === 'subagent').length).toBe(1)
+    now = 20_000
+    c.syncJobs()
+    expect(sent.filter(m => m.type === 'event' && m.event.kind === 'subagent').length).toBe(2)
   })
 })

@@ -26,13 +26,14 @@ const modelId = (m: { provider: string; id: string } | undefined) => (m ? `${m.p
 const JOB_STATUSES: Record<string, true> = { running: true, completed: true, failed: true, cancelled: true }
 
 /**
- * Background jobs from OMP's `ctx.getAsyncJobSnapshot()` (running + recent); `task` jobs are subagents and are
- * reported separately.
+ * Jobs from OMP's `ctx.getAsyncJobSnapshot()` (running + recent): background bash/eval jobs, and `task` jobs (one per
+ * subagent, `agentId` = subagent id). Null when OMP gives no snapshot.
  */
-export function readJobs(snapshot: AsyncJobSnapshot | null | undefined): JobSnapshot[] {
+export function readJobs(snapshot: AsyncJobSnapshot | null | undefined): JobSnapshot[] | null {
+  if (!snapshot) return null
   const out: JobSnapshot[] = []
-  for (const j of [...(snapshot?.running ?? []), ...(snapshot?.recent ?? [])]) {
-    if (typeof j.id !== 'string' || typeof j.type !== 'string' || j.type === 'task' || typeof j.status !== 'string' || !JOB_STATUSES[j.status]) continue
+  for (const j of [...(snapshot.running ?? []), ...(snapshot.recent ?? [])]) {
+    if (typeof j.id !== 'string' || typeof j.type !== 'string' || typeof j.status !== 'string' || !JOB_STATUSES[j.status]) continue
     out.push({
       id: j.id,
       type: j.type,
@@ -43,6 +44,7 @@ export function readJobs(snapshot: AsyncJobSnapshot | null | undefined): JobSnap
       startedAt: typeof j.startTime === 'number' ? j.startTime : Date.now(),
       status: j.status as JobSnapshot['status'],
       ...(typeof j.endTime === 'number' ? { endedAt: j.endTime } : {}),
+      ...(typeof j.agentId === 'string' ? { agentId: j.agentId } : {}),
     })
   }
   return out
