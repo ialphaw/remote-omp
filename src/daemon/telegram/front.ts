@@ -64,7 +64,7 @@ export class TelegramFront implements FrontLike {
       case 'turn_done': {
         const summary = await this.d.summarize(rec.lastTurnText || ev.summary)
         this.d.registry.setSummary(id, summary)
-        await this.send(finishedCard(rec.info.title, ev.durationMs, ev.costUsd, summary), {
+        await this.send(finishedCard(rec.info.title, ev.durationMs, ev.costUsd, summary, rec.jobs.map(j => j.label)), {
           html: true,
           notify: this.now() - rec.viewedAt >= RECENTLY_VIEWED_MS,
           keyboard: [[this.openButton(id, 'Open')]],

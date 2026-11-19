@@ -68,6 +68,24 @@ describe('SessionRegistry', () => {
     expect(statusOf(rec)).toBe('idle')
   })
 
+  test('background jobs: the running list replaces the last one, and each finished job leaves a done/failed line', () => {
+    const r = new SessionRegistry()
+    const rec = r.connect(info)
+    const job = { id: 'bg_1', type: 'bash', label: 'sleep 45 && echo build-done', owner: 'Main', startedAt: 1_000 }
+    r.applyEvent('s1', { kind: 'jobs', running: [job], finished: [] })
+    expect(rec.jobs).toEqual([job])
+    expect(statusOf(rec)).toBe('idle')
+    r.applyEvent('s1', { kind: 'jobs', running: [], finished: [{ ...job, status: 'completed', endedAt: 46_000 }, { ...job, id: 'bg_2', status: 'failed', endedAt: 3_000 }] })
+    expect(rec.jobs).toEqual([])
+    expect(rec.timeline.map(t => [t.text, t.badge, Boolean(t.isError)])).toEqual([
+      ['Background job done · 45s · sleep 45 && echo build-done', 'job-done', false],
+      ['Background job failed · 2s · sleep 45 && echo build-done', 'job-failed', true],
+    ])
+    r.applyEvent('s1', { kind: 'jobs', running: [job], finished: [] })
+    r.disconnect('s1')
+    expect(rec.jobs).toEqual([])
+  })
+
   test('keeps every running subagent but only the 20 newest finished ones', () => {
     const r = new SessionRegistry()
     const rec = r.connect(info)

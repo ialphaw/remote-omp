@@ -522,6 +522,10 @@ html, body { background: #e6f0fc; }
 .compacted .badge b { background: #6fae7c; color: #fff; }
 .compaction-failed .badge { border-color: #f0c9c3; background: rgb(253 240 238 / .92); color: var(--red); }
 .compaction-failed .badge b { background: var(--red); color: #fff; }
+.job-done .badge { border-color: #bfe3cd; background: rgb(236 248 241 / .9); color: #2b7a57; }
+.job-done .badge b { background: #6fae7c; color: #fff; }
+.job-failed .badge { border-color: #f0c9c3; background: rgb(253 240 238 / .92); color: var(--red); }
+.job-failed .badge b { background: var(--red); color: #fff; }
 
 /* Todo strip above the chips: progress, current task, and a segmented bar; tap opens the full list. */
 .todo-strip {
@@ -579,6 +583,35 @@ html, body { background: #e6f0fc; }
 .subagent.st-working .dot { background: #8a6de0; animation: pulse 1.4s ease-in-out infinite; }
 .subagent-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .subagent-activity { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+
+/* Background jobs (async bash/eval the agent waits on): a teal strip in the dock, a pill on the card, and a sheet. */
+.job-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: calc(100% - 20px);
+  min-height: 34px;
+  margin: 0 10px 7px;
+  padding: 6px 11px;
+  border: 1px solid #bfe6dc;
+  border-radius: 14px;
+  background: rgb(236 249 245 / .8);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  font-size: 12.5px;
+  text-align: left;
+}
+.job-strip[hidden] { display: none; }
+.job-strip b { flex: none; color: #23705f; font-weight: 650; }
+.job-strip .agent-time { flex: none; font-size: 11.5px; }
+.job-strip .agent-strip-now { color: #2f5a50; font-family: inherit; }
+.agents-pill, .jobs-pill { margin-right: 6px; }
+.jobs-pill { display: inline-flex; align-items: center; margin-top: 7px; padding: 2px 9px; border-radius: 10px; background: #dcf3ec; color: #23705f; font-size: 11.5px; font-weight: 600; }
+.jobs-note { margin: 4px 0 10px; font-size: 12.5px; }
+.job { margin-bottom: 8px; padding: 10px 12px; border: 1px solid #bfe6dc; border-radius: 14px; background: rgb(255 255 255 / .8); }
+.job .dot { background: #3fa58c; animation: pulse 1.4s ease-in-out infinite; }
+.job-intent { display: block; padding: 4px 0 0 20px; color: var(--ink); font-size: 13px; }
+.job-label { margin: 6px 0 0 20px; padding: 7px 9px; overflow-x: auto; border-radius: 8px; background: #f2f8fd; color: var(--tool-ink); font: 11.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }

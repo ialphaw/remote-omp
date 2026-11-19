@@ -57,6 +57,7 @@ function summary(r: SessionRecord) {
     lastSummary: r.lastSummary,
     needsYou: needsYouText(r),
     agentsRunning: [...r.subagents.values()].filter(s => s.status === 'running').length,
+    jobsRunning: r.jobs.length,
   }
 }
 
@@ -77,6 +78,7 @@ async function detail(r: SessionRecord) {
     approvals: [...r.approvals.entries()].map(([toolCallId, toolName]) => ({ toolCallId, toolName })),
     requests,
     subagents: [...r.subagents.values()].map(s => ({ ...s, timeline: s.timeline.map(redact) })),
+    jobs: r.jobs,
   }
 }
 

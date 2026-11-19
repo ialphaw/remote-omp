@@ -39,10 +39,14 @@ export function formatCost(usd: number): string {
   return `$${usd.toFixed(2)}`
 }
 
-export function finishedCard(title: string, durationMs: number, costUsd: number, summary: string): string {
+/** `waitingOn`: labels of background jobs still running, whose results the agent will pick up when they finish. */
+export function finishedCard(title: string, durationMs: number, costUsd: number, summary: string, waitingOn: string[] = []): string {
   const head = `✅ <b>${escapeHtml(redact(title))}</b> finished · ${formatDuration(durationMs)} · ${formatCost(costUsd)}`
   const safeSummary = redact(summary).trim()
-  return safeSummary ? `${head}\n${escapeHtml(safeSummary)}` : head
+  const waiting = waitingOn.length === 0 ? ''
+    : waitingOn.length === 1 ? `⏳ Waiting for background job: ${truncate(redact(waitingOn[0]!), 80)}`
+      : `⏳ Waiting for ${waitingOn.length} background jobs`
+  return [head, safeSummary, waiting].filter(Boolean).map((line, i) => i === 0 ? line : escapeHtml(line)).join('\n')
 }
 
 export function needsYouCard(title: string, what: string): string {

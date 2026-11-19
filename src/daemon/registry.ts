@@ -1,5 +1,5 @@
-import type { RequestPayload, SessionEvent, SessionInfo, SubagentInfo, TodoPhase, ToolImage, Usage } from '../protocol/messages'
-import { formatDuration } from './telegram/format'
+import type { FinishedJob, JobInfo, RequestPayload, SessionEvent, SessionInfo, SubagentInfo, TodoPhase, ToolImage, Usage } from '../protocol/messages'
+import { formatDuration, truncate } from './telegram/format'
 
 /** Only the newest tool calls keep their images, so a long session cannot pile up hundreds of megabytes. */
 const IMAGE_ITEMS_MAX = 30
@@ -29,8 +29,8 @@ export interface TimelineItem {
   detail?: string
   output?: string
   images?: ToolImage[]
-  /** Notices about a compaction: running, done, or failed (the Mini App shows them as a status badge). */
-  badge?: 'compacting' | 'compacted' | 'compaction-failed'
+  /** Status pills: a compaction running, done, or failed, and a background job that finished or failed. */
+  badge?: 'compacting' | 'compacted' | 'compaction-failed' | 'job-done' | 'job-failed'
 }
 
 type NewItem = Omit<TimelineItem, 'id'>
@@ -67,6 +67,8 @@ export interface SessionRecord {
   /** Last assigned TimelineItem id. */
   seq: number
   subagents: Map<string, SubagentView>
+  /** Background jobs (async bash/eval) still running; the agent picks up each result when it finishes. */
+  jobs: JobInfo[]
   requests: Map<string, PendingRequest>
   /** toolCallId -> toolName for approvals waiting on the Mac. */
   approvals: Map<string, string>
@@ -102,6 +104,7 @@ export class SessionRegistry {
       existing.requests.clear()
       existing.approvals.clear()
       existing.subagents.clear()
+      existing.jobs = []
       existing.lastActivity = this.now()
       this.bump(existing)
       return existing
@@ -124,6 +127,7 @@ export class SessionRegistry {
       timeline: [],
       seq: 0,
       subagents: new Map(),
+      jobs: [],
       requests: new Map(),
       approvals: new Map(),
       lastTurnText: '',
@@ -148,6 +152,7 @@ export class SessionRegistry {
     rec.runStartedAt = null
     rec.requests.clear()
     rec.approvals.clear()
+    rec.jobs = []
     this.bump(rec)
     return rec
   }
@@ -271,6 +276,12 @@ export class SessionRegistry {
         if (s.timeline.length > 50) s.timeline.splice(0, s.timeline.length - 50)
         break
       }
+      case 'jobs':
+        rec.jobs = ev.running
+        for (const job of ev.finished) {
+          this.push(rec, { at: now, kind: 'notice', text: jobResult(job), isError: job.status === 'failed', badge: job.status === 'failed' ? 'job-failed' : 'job-done' })
+        }
+        break
     }
     this.bump(rec)
     return rec
@@ -321,4 +332,11 @@ export function compactionResult(ev: { tokensBefore?: number; tokensAfter?: numb
     return `Compaction done${took} · ${kTokens(ev.tokensBefore)} → ${kTokens(ev.tokensAfter)}`
   }
   return `Compaction done${took}`
+}
+
+/** One line for the chat when a background job ends: how it ended, how long it ran, and what it was. */
+export function jobResult(job: FinishedJob): string {
+  const what = job.status === 'completed' ? 'done' : job.status
+  const took = job.endedAt > job.startedAt ? ` · ${formatDuration(job.endedAt - job.startedAt)}` : ''
+  return `Background job ${what}${took} · ${truncate(job.label.replace(/\s+/g, ' ').trim(), 60)}`
 }

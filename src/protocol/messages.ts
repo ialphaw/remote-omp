@@ -38,6 +38,28 @@ export interface SubagentInfo {
   endedAt: number | null
 }
 
+/**
+ * A background job OMP runs outside the turn (async `bash`/`eval`): what the TUI shows as "Waiting for background
+ * job bg_1". Its result comes back into the conversation as a follow-up when it finishes. Subagent (`task`) jobs are
+ * not included; they arrive as `subagent` events.
+ */
+export interface JobInfo {
+  id: string
+  type: string
+  label: string
+  intent?: string
+  /** OMP's short title for the job, as shown in the TUI status line ("BUILD: Run background build"). */
+  caption?: string
+  /** "Main" or the id of the subagent that started it. */
+  owner: string
+  startedAt: number
+}
+
+export interface FinishedJob extends JobInfo {
+  status: 'completed' | 'failed' | 'cancelled'
+  endedAt: number
+}
+
 /** An image a tool returned (e.g. `read` on a PNG), base64-encoded. */
 export interface ToolImage {
   mimeType: string
@@ -75,6 +97,8 @@ export type SessionEvent =
   | { kind: 'compaction'; phase: 'start' | 'end'; tokensBefore?: number; tokensAfter?: number; error?: string }
   | { kind: 'subagent'; agent: SubagentInfo }
   | { kind: 'subagent_message'; id: string; text: string }
+  /** Background jobs still running, and the ones that finished since the previous update. */
+  | { kind: 'jobs'; running: JobInfo[]; finished: FinishedJob[] }
   | { kind: 'turn_done'; summary: string; fullText: string; costUsd: number; durationMs: number }
   | { kind: 'history'; reason: HistoryReason; items: HistoryItem[] }
 

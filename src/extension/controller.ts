@@ -4,8 +4,10 @@ import {
   type Ack,
   type Command,
   type ExtToDaemon,
+  type FinishedJob,
   type HistoryItem,
   type HistoryReason,
+  type JobInfo,
   type RequestPayload,
   type SessionEvent,
   type SessionInfo,
@@ -35,6 +37,8 @@ export interface Host {
   /** Cost of the session so far in USD (OMP `sessionManager.getUsageStatistics().cost`). */
   sessionCost(): number
   remoteOff(): void
+  /** OMP's background jobs, running and recently finished (subagent jobs excluded); empty when unavailable. */
+  jobs(): JobSnapshot[]
 }
 
 export interface AgentMessageLike {
@@ -191,6 +195,11 @@ interface PendingPlan {
   payload: RequestPayload
 }
 
+/** One background job as OMP's AsyncJobManager reports it. */
+export type JobSnapshot = JobInfo & { status: 'running' | FinishedJob['status']; endedAt?: number }
+
+const JOB_LABEL_MAX = 300
+
 export class RemoteController {
   private runStartedAt: number | null = null
   private runCost = 0
@@ -200,6 +209,9 @@ export class RemoteController {
   private readonly subagents = new Map<string, SubagentInfo>()
   /** Context tokens when the current compaction started; null when none is running. */
   private compactingFrom: number | null = null
+  /** Background jobs last reported as running, by id; their signature avoids resending an unchanged list. */
+  private jobsRunning = new Map<string, JobInfo>()
+  private jobsSignature: string | null = null
 
   constructor(
     private readonly host: Host,
@@ -222,6 +234,35 @@ export class RemoteController {
     const todos = latestTodos(entries)
     if (todos) this.event({ kind: 'todos', phases: todos })
     this.event({ kind: 'usage', usage: { costUsd: this.sessionCost, ...this.host.contextUsage() } })
+    // The daemon starts a (re)connected session with no jobs, so only a non-empty list needs sending.
+    this.jobsSignature = '[]'
+    this.syncJobs()
+  }
+
+  /**
+   * Reports background jobs: the running list whenever it changes, plus each job that stopped running since the last
+   * report (so the phone can say "done" or "failed"). Called on a timer and before a turn's end.
+   */
+  syncJobs(): void {
+    const jobs = this.host.jobs()
+    const byId = new Map(jobs.map(j => [j.id, j]))
+    const info = (j: JobSnapshot): JobInfo => ({
+      id: j.id, type: j.type, label: cap(j.label, JOB_LABEL_MAX), owner: j.owner, startedAt: j.startedAt,
+      ...(j.intent ? { intent: j.intent } : {}), ...(j.caption ? { caption: j.caption } : {}),
+    })
+    const running = jobs.filter(j => j.status === 'running').map(info)
+    const finished: FinishedJob[] = []
+    for (const [id, was] of this.jobsRunning) {
+      const now = byId.get(id)
+      if (now?.status === 'running') continue
+      // A job OMP no longer lists finished long enough ago to be dropped; call it completed.
+      finished.push({ ...was, status: now?.status ?? 'completed', endedAt: now?.endedAt ?? this.now() })
+    }
+    this.jobsRunning = new Map(running.map(j => [j.id, j]))
+    const signature = JSON.stringify(running)
+    if (signature === this.jobsSignature && finished.length === 0) return
+    this.jobsSignature = signature
+    this.event({ kind: 'jobs', running, finished })
   }
 
   resendPending(): void {
@@ -332,6 +373,8 @@ export class RemoteController {
     const durationMs = this.runStartedAt === null ? 0 : this.now() - this.runStartedAt
     this.runStartedAt = null
     const summary = fullText.length > SUMMARY_MAX ? `${fullText.slice(0, SUMMARY_MAX - 3)}...` : fullText
+    // A job started in this turn must be known before the "finished" card goes out, so the card can mention it.
+    this.syncJobs()
     this.event({ kind: 'turn_done', summary, fullText, costUsd: this.runCost, durationMs })
   }
 

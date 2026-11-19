@@ -135,7 +135,7 @@ function sessionOrder(a, b) {
 }
 
 function cardSignature(s) {
-  return JSON.stringify([s.title, s.status, s.needsYou, s.compacting, s.currentTool, s.lastSummary, s.cwd, s.project, s.agentsRunning || 0])
+  return JSON.stringify([s.title, s.status, s.needsYou, s.compacting, s.currentTool, s.lastSummary, s.cwd, s.project, s.agentsRunning || 0, s.jobsRunning || 0])
 }
 
 function homeCard(s) {
@@ -149,7 +149,8 @@ function homeCard(s) {
       h('span', { class: 'name' }, s.title),
       h('span', { class: 'age' }, statusLabel(s))),
     h('span', { class: 'sub' }, homeSubtitle(s)),
-    s.agentsRunning ? h('span', { class: 'agents-pill' }, h('i', { 'aria-hidden': 'true' }), `${s.agentsRunning} ${s.agentsRunning === 1 ? 'subagent' : 'subagents'} running`) : null)
+    s.agentsRunning ? h('span', { class: 'agents-pill' }, h('i', { 'aria-hidden': 'true' }), `${s.agentsRunning} ${s.agentsRunning === 1 ? 'subagent' : 'subagents'} running`) : null,
+    s.jobsRunning ? h('span', { class: 'jobs-pill' }, `⏳ ${jobsCount(s.jobsRunning)}`) : null)
   return { node, signature: cardSignature(s) }
 }
 
@@ -268,7 +269,10 @@ function buildSession() {
   const todoStrip = h('button', { class: 'todo-strip', hidden: true, onclick: () => setSheet('todos'), 'aria-label': 'Todo list' })
   // Shown while subagents run: how many, and what the newest one is doing; tap for all of them.
   const agentStrip = h('button', { class: 'agent-strip', hidden: true, onclick: () => setSheet('agents'), 'aria-label': 'Subagents' })
+  // Shown while background jobs run (what OMP shows as "Waiting for background job"); tap for all of them.
+  const jobStrip = h('button', { class: 'job-strip', hidden: true, onclick: () => setSheet('jobs'), 'aria-label': 'Background jobs' })
   const dock = h('footer', { class: 'dock' },
+    jobStrip,
     agentStrip,
     todoStrip,
     chips,
@@ -285,6 +289,8 @@ function buildSession() {
   elements.todoSignature = null
   elements.agentStrip = agentStrip
   elements.agentSignature = null
+  elements.jobStrip = jobStrip
+  elements.jobSignature = null
   elements.info = header.children[2]
   elements.scroller = scroller
   elements.error = scroller.children[0]
@@ -353,8 +359,13 @@ function confirmAction(message) {
   return Promise.resolve(confirm(message))
 }
 
-/** Status under the session title: "working 1m05s", "needs you", "idle 2m", "offline". */
-const headerStatus = d => d.status === 'waiting' ? 'needs you' : statusLabel({ ...d, needsYou: null })
+/** Status under the session title: "working 1m05s", "needs you", "idle 2m · ⏳ 1 job", "offline". */
+const headerStatus = d => {
+  const status = d.status === 'waiting' ? 'needs you' : statusLabel({ ...d, needsYou: null })
+  const n = (d.jobs || []).length
+  return d.status === 'offline' || !n ? status : `${status} · ⏳ ${n} ${n === 1 ? 'job' : 'jobs'}`
+}
+const jobsCount = n => `${n} background ${n === 1 ? 'job' : 'jobs'}`
 
 function updateHeader(d) {
   if (!d) return
@@ -488,7 +499,7 @@ function logLine(i, id) {
   }
   if (i.kind === 'user') return h('div', { class: 'msg user', 'data-id': id }, h('div', { class: 'bubble' }, i.text))
   if (i.kind === 'notice' && i.badge) {
-    const icon = i.badge === 'compacted' ? '✓' : i.badge === 'compaction-failed' ? '✗' : '🗜'
+    const icon = i.badge === 'compacted' || i.badge === 'job-done' ? '✓' : i.badge === 'compaction-failed' || i.badge === 'job-failed' ? '✗' : '🗜'
     return h('div', { class: `msg badge-line ${i.badge}`, 'data-id': id }, h('span', { class: 'badge' }, h('b', { 'aria-hidden': 'true' }, icon), i.text))
   }
   if (i.kind === 'notice') return h('div', { class: `msg note${i.isError ? ' error' : ''}`, 'data-id': id }, i.text)
@@ -577,6 +588,7 @@ function patchChat(d) {
 function patchLive(d) {
   // Compaction can run for many minutes: a ticking timer shows it is still alive. The timer only updates text;
   // the node is rebuilt when the kind of activity changes, so the dots keep animating smoothly.
+  // (Background jobs have their own strip in the dock, visible during and between turns.)
   const kind = d.compacting ? 'compacting' : d.status === 'working' ? (d.currentTool ? `$ ${d.currentTool}` : 'Thinking…') : ''
   const liveText = d.compacting
     ? `Compacting context…${d.compactingSince ? ` ${elapsed(Date.now() - d.compactingSince)}` : ''}`
@@ -722,6 +734,7 @@ function patchSession() {
   patchRequests(d)
   patchTodos(d)
   patchAgents(d)
+  patchJobs(d)
   elements.requests.hidden = (d.approvals || []).length + (d.requests || []).length === 0
   if (state.sheet) updateSheet()
   if (follow && (chatChanged || state.stickToEnd)) scrollToEnd()
@@ -763,7 +776,7 @@ function updateSheet(force = false) {
   const d = state.detail
   const signature = JSON.stringify([
     state.sheet, d.model, d.thinking, d.modes, d.costUsd, d.tokens, d.contextWindow,
-    d.contextPercent, d.cwd, d.todos, d.subagents, state.models, state.openSub,
+    d.contextPercent, d.cwd, d.todos, d.subagents, d.jobs, state.models, state.openSub,
   ])
   if (!force && signature === state.sheetSignature) return
   state.sheetSignature = signature
@@ -778,9 +791,9 @@ function updateSheet(force = false) {
     document.getElementById('app').append(elements.sheet)
   }
   const head = h('div', { class: 'palette-head' },
-    h('strong', {}, { info: 'Session info', todos: 'Todo list', agents: 'Subagents' }[state.sheet] || 'Controls'),
+    h('strong', {}, { info: 'Session info', todos: 'Todo list', agents: 'Subagents', jobs: 'Background jobs' }[state.sheet] || 'Controls'),
     h('button', { class: 'close-sheet', onclick: () => setSheet(null), 'aria-label': 'Close' }, 'Close'))
-  const content = { info: infoContent, todos: todosContent, agents: agentsContent }[state.sheet] || commandContent
+  const content = { info: infoContent, todos: todosContent, agents: agentsContent, jobs: jobsContent }[state.sheet] || commandContent
   elements.sheetBody.replaceChildren(...content(d))
   elements.sheetPanel.replaceChildren(head, elements.sheetBody)
 }
@@ -812,6 +825,11 @@ function infoContent(d) {
       (d.subagents || []).length === 0
         ? h('p', { class: 'muted' }, 'None spawned')
         : h('button', { class: 'action', onclick: () => setSheet('agents') }, 'Show subagents')),
+    h('section', { class: 'info-section' },
+      h('h3', {}, `Background jobs · ${(d.jobs || []).length}`),
+      (d.jobs || []).length === 0
+        ? h('p', { class: 'muted' }, 'None running')
+        : h('button', { class: 'action', onclick: () => setSheet('jobs') }, 'Show background jobs')),
   ]
   return nodes
 }
@@ -868,6 +886,47 @@ function patchAgents(d) {
   }
   // The elapsed time ticks on every poll without rebuilding the strip.
   elements.agentTime.textContent = elapsed(Date.now() - first.startedAt)
+}
+
+/** Oldest first: the one waited on longest leads. */
+const sortedJobs = d => [...(d.jobs || [])].sort((a, b) => a.startedAt - b.startedAt)
+
+function jobsContent(d) {
+  const jobs = sortedJobs(d)
+  if (!jobs.length) return [h('p', { class: 'muted' }, 'No background jobs running. Finished ones show up in the chat.')]
+  return [
+    h('p', { class: 'muted jobs-note' }, 'The agent picks up each result when the job finishes.'),
+    ...jobs.map(j => h('div', { class: 'job' },
+      h('span', { class: 'subagent-row' },
+        h('span', { class: 'dot st-working', 'aria-hidden': 'true' }),
+        h('span', { class: 'subagent-name' }, h('b', {}, j.id), h('span', { class: 'muted' }, ` · ${j.type}${j.owner && j.owner !== 'Main' ? ` · by ${j.owner}` : ''}`)),
+        h('span', { class: 'muted' }, `running ${elapsed(Date.now() - j.startedAt)}`)),
+      j.caption || j.intent ? h('span', { class: 'job-intent' }, j.caption || j.intent) : null,
+      h('pre', { class: 'job-label' }, j.label))),
+  ]
+}
+
+function patchJobs(d) {
+  const jobs = sortedJobs(d)
+  elements.jobStrip.hidden = jobs.length === 0
+  if (!jobs.length) {
+    if (elements.jobSignature !== '') elements.jobStrip.replaceChildren()
+    elements.jobSignature = ''
+    return
+  }
+  const first = jobs[0]
+  const what = first.caption || first.intent || first.label
+  const signature = JSON.stringify([jobs.map(j => j.id), what])
+  // One line like the subagent strip: count, what the oldest job runs, how long it has run.
+  if (signature !== elements.jobSignature) {
+    elements.jobSignature = signature
+    elements.jobTime = h('span', { class: 'agent-time muted' })
+    elements.jobStrip.replaceChildren(
+      h('b', {}, `⏳ ${jobs.length === 1 ? 'Waiting' : `${jobs.length} jobs`}`),
+      h('span', { class: 'agent-strip-now' }, what),
+      elements.jobTime)
+  }
+  elements.jobTime.textContent = elapsed(Date.now() - first.startedAt)
 }
 
 function commandContent(d) {
@@ -1041,6 +1100,7 @@ async function refresh() {
           if (elements.chat) {
             patchLive(state.detail)
             patchAgents(state.detail)
+            patchJobs(state.detail)
           }
         }
         return

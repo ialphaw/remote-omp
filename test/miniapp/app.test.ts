@@ -653,3 +653,37 @@ describe('Mini App layout details', () => {
     expect(h.app.state.sheet).toBe('todos')
   })
 })
+
+describe('Mini App background jobs', () => {
+  const job = (id: string, label: string, startedAt: number, intent?: string) => ({ id, type: 'bash', label, owner: 'Main', startedAt, ...(intent ? { intent } : {}) })
+
+  test('a strip shows what the session is waiting on, the header says so, and the sheet lists every job', async () => {
+    const now = Date.now()
+    const h = harness({ ...baseDetail, status: 'idle', lastActivity: now, jobs: [job('bg_2', 'npm run e2e', now - 5_000), job('bg_1', 'sleep 45 && echo build-done', now - 28_000, 'Waiting for the build')] })
+    await h.initialRefresh
+    await h.app.open('s1')
+    const strip = find(h.root, el => el.className === 'job-strip')!
+    expect(strip.hidden).toBe(false)
+    expect(strip.textContent).toMatch(/^⏳ 2 jobsWaiting for the build2[89]s$/)
+    expect(find(h.root, el => el.className === 'status-line')!.textContent).toContain('⏳ 2 jobs')
+    fire(strip, 'click')
+    expect(h.app.state.sheet).toBe('jobs')
+    expect(all(h.root, el => el.className === 'job-label').map(el => el.textContent)).toEqual(['sleep 45 && echo build-done', 'npm run e2e'])
+  })
+
+  test('no strip without jobs; session cards count running jobs', async () => {
+    const sessions = [{ sessionId: 's1', title: 'a', status: 'idle', lastActivity: 1, jobsRunning: 1 }, { sessionId: 's2', title: 'b', status: 'idle', lastActivity: 1, jobsRunning: 0 }]
+    const h = harness(baseDetail, { '/api/sessions': { sessions, target: null } })
+    await h.initialRefresh
+    expect(all(h.root, el => el.className === 'jobs-pill').map(el => el.textContent)).toEqual(['⏳ 1 background job'])
+    await h.app.open('s1')
+    expect(find(h.root, el => el.className === 'job-strip')!.hidden).toBe(true)
+  })
+
+  test('a finished job shows as a done pill in the chat', async () => {
+    const h = harness({ ...baseDetail, timeline: [{ id: 1, at: 1, kind: 'notice', text: 'Background job done · 45s · sleep 45', badge: 'job-done' }] })
+    await h.initialRefresh
+    await h.app.open('s1')
+    expect(find(h.root, el => el.className === 'msg badge-line job-done')!.textContent).toBe('✓Background job done · 45s · sleep 45')
+  })
+})

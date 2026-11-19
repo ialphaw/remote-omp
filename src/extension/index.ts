@@ -2,8 +2,8 @@ import { basename } from 'node:path'
 import { codeFingerprint } from '../protocol/build'
 import { socketPath } from '../protocol/paths'
 import { Bridge, type BridgeState } from './bridge'
-import { RemoteController, type Host } from './controller'
-import type { CtxLike, PiLike } from './omp-types'
+import { RemoteController, type Host, type JobSnapshot } from './controller'
+import type { AsyncJobSnapshot, CtxLike, PiLike } from './omp-types'
 
 /** Fingerprint of the code this process loaded; it never changes until OMP restarts. */
 const BUILD = (() => {
@@ -23,8 +23,34 @@ const STATUS_TEXT: Record<BridgeState, string | undefined> = {
 
 const modelId = (m: { provider: string; id: string } | undefined) => (m ? `${m.provider}/${m.id}` : 'unknown')
 
+const JOB_STATUSES: Record<string, true> = { running: true, completed: true, failed: true, cancelled: true }
+
+/**
+ * Background jobs from OMP's `ctx.getAsyncJobSnapshot()` (running + recent); `task` jobs are subagents and are
+ * reported separately.
+ */
+export function readJobs(snapshot: AsyncJobSnapshot | null | undefined): JobSnapshot[] {
+  const out: JobSnapshot[] = []
+  for (const j of [...(snapshot?.running ?? []), ...(snapshot?.recent ?? [])]) {
+    if (typeof j.id !== 'string' || typeof j.type !== 'string' || j.type === 'task' || typeof j.status !== 'string' || !JOB_STATUSES[j.status]) continue
+    out.push({
+      id: j.id,
+      type: j.type,
+      label: typeof j.label === 'string' ? j.label : j.id,
+      ...(typeof j.intent === 'string' && j.intent ? { intent: j.intent } : {}),
+      ...(typeof j.caption === 'string' && j.caption ? { caption: j.caption } : {}),
+      owner: typeof j.ownerId === 'string' ? j.ownerId : 'Main',
+      startedAt: typeof j.startTime === 'number' ? j.startTime : Date.now(),
+      status: j.status as JobSnapshot['status'],
+      ...(typeof j.endTime === 'number' ? { endedAt: j.endTime } : {}),
+    })
+  }
+  return out
+}
+const JOBS_POLL_MS = 2_000
+
 // Module-level: shared by the main session and every subagent session in this OMP process.
-let remote: { ctl: RemoteController; bridge: Bridge } | null = null
+let remote: { ctl: RemoteController; bridge: Bridge; stopJobs: () => void } | null = null
 let mainCtx: CtxLike | null = null
 let mainPi: PiLike | null = null
 
@@ -117,6 +143,7 @@ const host: Host = {
       }
     }, 50)
   },
+  jobs: () => readJobs(need().c.getAsyncJobSnapshot?.()),
 }
 
 function turnOn(c: CtxLike): string {
@@ -138,7 +165,12 @@ function turnOn(c: CtxLike): string {
     },
     onState: state => c.ui.setStatus?.(STATUS_KEY, STATUS_TEXT[state]),
   })
-  remote = { ctl, bridge }
+  // OMP has no event for a background job starting or ending, so the list is polled while remote is on.
+  const jobsTimer = setInterval(() => {
+    if (remote?.bridge.connected) remote.ctl.syncJobs()
+  }, JOBS_POLL_MS)
+  jobsTimer.unref?.()
+  remote = { ctl, bridge, stopJobs: () => clearInterval(jobsTimer) }
   bridge.start()
   return 'remote on — connecting to the daemon'
 }
@@ -147,6 +179,7 @@ function turnOff(): void {
   const r = remote
   remote = null
   r?.ctl.cancelPendingAsks()
+  r?.stopJobs()
   r?.bridge.send({ type: 'bye' })
   r?.bridge.stop()
   mainCtx?.ui.setStatus?.(STATUS_KEY, undefined)

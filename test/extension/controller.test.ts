@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test } from 'bun:test'
-import { RemoteController, type Host } from '../../src/extension/controller'
+import { RemoteController, type Host, type JobSnapshot } from '../../src/extension/controller'
+import { readJobs } from '../../src/extension/index'
 import type { ExtToDaemon } from '../../src/protocol/messages'
 
 function fakeHost(overrides: Partial<Host> = {}) {
@@ -20,6 +21,7 @@ function fakeHost(overrides: Partial<Host> = {}) {
     history: () => [],
     sessionCost: () => 0,
     remoteOff: () => { calls.push(['remoteOff']) },
+    jobs: () => [],
     ...overrides,
   }
   return { host, calls }
@@ -297,5 +299,48 @@ describe('approvals', () => {
       { kind: 'approval_waiting', toolCallId: 't', toolName: 'bash' },
       { kind: 'approval_resolved', toolCallId: 't', approved: true },
     ])
+  })
+})
+
+describe('background jobs', () => {
+  const bash = { id: 'bg_1', type: 'bash', label: 'sleep 45 && echo build-done', intent: 'Waiting for the build', owner: 'Main', startedAt: 1000 }
+  const jobEvents = () => sent.flatMap(m => m.type === 'event' && m.event.kind === 'jobs' ? [m.event] : [])
+
+  test('reports a job when it starts, says nothing while it runs unchanged, and reports how it ended', () => {
+    let jobs: JobSnapshot[] = [{ ...bash, status: 'running' }]
+    const { host } = fakeHost({ jobs: () => jobs })
+    const c = new RemoteController(host, send)
+    c.syncJobs()
+    c.syncJobs()
+    jobs = [{ ...bash, status: 'failed', endedAt: 46_000 }]
+    c.syncJobs()
+    expect(jobEvents()).toEqual([
+      { kind: 'jobs', running: [bash], finished: [] },
+      { kind: 'jobs', running: [], finished: [{ ...bash, status: 'failed', endedAt: 46_000 }] },
+    ])
+  })
+
+  test('a job started during the turn is reported before the turn ends, so the finished card can mention it', () => {
+    const { host } = fakeHost({ jobs: () => [{ ...bash, status: 'running' }] })
+    const c = new RemoteController(host, send)
+    c.onRunStart()
+    c.onAgentEnd([{ role: 'user', content: 'go' }, { role: 'assistant', content: [{ type: 'text', text: "I'll check back when it finishes." }] }])
+    expect(sent.flatMap(m => m.type === 'event' ? [m.event.kind] : []).slice(-2)).toEqual(['jobs', 'turn_done'])
+  })
+
+  test('reads OMP job snapshots: skips subagent (task) jobs and unknown shapes, keeps the caption and who started each one', () => {
+    const jobs = readJobs({
+      running: [
+        { id: 'bg_1', type: 'bash', status: 'running', label: 'sleep 45', intent: 'Build', caption: 'BUILD: Run build', startTime: 5, ownerId: 'Main', command: 'sleep 45' },
+        { id: 'bg_2', type: 'task', status: 'running', label: 'Smoke', startTime: 6, ownerId: 'Main' },
+        { id: 4, type: 'bash', status: 'running' },
+      ],
+      recent: [{ id: 'bg_3', type: 'eval', status: 'completed', label: 'py', startTime: 7, endTime: 9, ownerId: 'S7Smoke' }],
+    })
+    expect(jobs).toEqual([
+      { id: 'bg_1', type: 'bash', label: 'sleep 45', intent: 'Build', caption: 'BUILD: Run build', owner: 'Main', startedAt: 5, status: 'running' },
+      { id: 'bg_3', type: 'eval', label: 'py', owner: 'S7Smoke', startedAt: 7, status: 'completed', endedAt: 9 },
+    ])
+    expect(readJobs(null)).toEqual([])
   })
 })

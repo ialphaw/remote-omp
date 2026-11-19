@@ -31,6 +31,8 @@ export interface CtxLike {
   }
   resolvePlanReview(reviewId: string, choice: string, input?: { feedback?: string }): boolean
   getPendingPlanReview?(): PlanReviewRequest | undefined
+  /** Background jobs of this session (verified on 18.22: running + the 5 most recent). */
+  getAsyncJobSnapshot?(): AsyncJobSnapshot | null
 }
 
 /** `plan_review_requested` payload in OMP 18.22 (also what getPendingPlanReview returns); verified from the binary. */
@@ -39,6 +41,17 @@ export interface PlanReviewRequest {
   title?: string
   planContent?: string
   options?: { id: string; label: string; disabled?: boolean | string }[]
+}
+
+/**
+ * One job in `getAsyncJobSnapshot()` (OMP 18.22 `async-job-views.ts`): id, type, status, label, intent, caption (the
+ * TUI's short title), command, startTime, endTime, agentId, ownerId.
+ */
+export type AsyncJobView = Record<string, unknown>
+
+export interface AsyncJobSnapshot {
+  running?: AsyncJobView[]
+  recent?: AsyncJobView[]
 }
 
 export type AnyEvent = any
