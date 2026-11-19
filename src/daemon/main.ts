@@ -4,6 +4,7 @@ import { loadConfig } from './config'
 import { Hub } from './hub'
 import { SessionRegistry } from './registry'
 import { startSocketServer } from './socketServer'
+import { WhisperTranscriber } from './stt'
 import { Summarizer } from './summarize'
 import { BotApi, TelegramError } from './telegram/api'
 import { TelegramFront } from './telegram/front'
@@ -48,6 +49,9 @@ async function main() {
     bin: config.ompBin,
     log,
   })
+  const transcriber = config.uvBin
+    ? new WhisperTranscriber({ uvBin: config.uvBin, modelDir: config.sttModelDir, languages: config.sttLanguages, log })
+    : undefined
   let appUrl: string | null = null
   let menuTarget: string | null = null
   let hub: Hub | null = null
@@ -88,6 +92,8 @@ async function main() {
   const http = Bun.serve({
     hostname: '127.0.0.1',
     port: config.httpPort,
+    // Bun closes a request after 10 s of silence; a transcription that first loads the model can take longer.
+    idleTimeout: 120,
     fetch: createHandler({
       registry,
       sendCommand: (id, c) => hub!.sendCommand(id, c),
@@ -95,6 +101,7 @@ async function main() {
       allowedUserId: config.allowedUserId,
       menuTarget: () => menuTarget,
       staticDir: join(import.meta.dir, '..', 'miniapp'),
+      transcriber,
     }),
   })
   log(`mini app on http://127.0.0.1:${http.port}`)

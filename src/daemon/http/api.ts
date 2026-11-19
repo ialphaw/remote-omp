@@ -3,6 +3,7 @@ import { formatAskAnswer, parseAskForm, type AskValues } from '../../protocol/as
 import { COMMAND_KINDS, type Ack, type Command } from '../../protocol/messages'
 import { statusOf, type SessionRecord, type SessionRegistry } from '../registry'
 import { needsYouText, redact } from '../telegram/format'
+import type { Transcriber } from '../stt'
 import { validateInitData } from './initData'
 
 export interface ApiDeps {
@@ -12,6 +13,8 @@ export interface ApiDeps {
   allowedUserId: number
   menuTarget(): string | null
   staticDir: string
+  /** Speech-to-text for the message box's 🎙 button; absent when it is switched off. */
+  transcriber?: Transcriber
   nowSec?: () => number
 }
 
@@ -33,6 +36,9 @@ function redactStrings(value: unknown): unknown {
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(redactStrings(body)), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
+
+/** About 10 minutes of AAC/Opus speech; a dictated message is far less. */
+const AUDIO_MAX_BYTES = 20 * 1024 * 1024
 
 function summary(r: SessionRecord) {
   return {
@@ -97,6 +103,20 @@ export function createHandler(deps: ApiDeps): (req: Request) => Promise<Response
 
     if (req.method === 'GET' && path === '/api/sessions') {
       return json({ target: deps.menuTarget(), sessions: deps.registry.list().map(summary) })
+    }
+    // 🎙 in the message box: the recording comes back as text for the box, to read over before sending.
+    // Failures are 4xx/501: Cloudflare's tunnel swaps an origin 502/503 for its own page, losing the reason.
+    if (req.method === 'POST' && path === '/api/transcribe') {
+      if (!deps.transcriber) return json({ error: 'speech-to-text is off on the Mac' }, 501)
+      const audio = new Uint8Array(await req.arrayBuffer())
+      if (audio.byteLength === 0) return json({ error: 'empty recording' }, 400)
+      if (audio.byteLength > AUDIO_MAX_BYTES) return json({ error: 'recording too long' }, 413)
+      try {
+        const { text, language } = await deps.transcriber.transcribe(audio, req.headers.get('content-type') ?? '')
+        return json({ text: text.trim(), language })
+      } catch (err) {
+        return json({ error: `could not transcribe: ${err instanceof Error ? err.message : String(err)}` }, 422)
+      }
     }
     const m = path.match(/^\/api\/sessions\/([^/]+)(?:\/(command|ask|items)(?:\/([^/]+))?)?$/)
     if (!m) return json({ error: 'not found' }, 404)

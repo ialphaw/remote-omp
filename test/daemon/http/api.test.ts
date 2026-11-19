@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { createHandler } from '../../../src/daemon/http/api'
 import { SessionRegistry } from '../../../src/daemon/registry'
 import type { Ack, Command } from '../../../src/protocol/messages'
+import type { Transcriber } from '../../../src/daemon/stt'
 import { sign } from './sign'
 
 const TOKEN = '123:abc'
@@ -167,4 +168,40 @@ describe('Mini App API', () => {
   })
 
 
+})
+
+describe('Mini App API: speech-to-text', () => {
+  const handlerWith = (transcriber?: Transcriber) => {
+    const handler = createHandler({
+      registry: new SessionRegistry(() => 5), botToken: TOKEN, allowedUserId: 42, staticDir: tmpdir(), menuTarget: () => null,
+      nowSec: () => 1100, sendCommand: async () => ({ ok: true }), transcriber,
+    })
+    return (bytes: number[], auth = goodInit) => handler(new Request('http://localhost/api/transcribe', {
+      method: 'POST', body: new Uint8Array(bytes), headers: { 'content-type': 'audio/mp4', 'x-telegram-init-data': auth },
+    }))
+  }
+
+  test('hands the recording and its type to the transcriber and returns the text, with secrets hidden', async () => {
+    const seen: [number[], string][] = []
+    const post = handlerWith({ transcribe: async (audio, mime) => { seen.push([[...audio], mime]); return { text: ' deploy with key sk-ant-api03-abcdefghijklmnopqrstu ', language: 'en' } } })
+    const res = await post([1, 2, 3])
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(seen).toEqual([[[1, 2, 3], 'audio/mp4']])
+    expect(body.language).toBe('en')
+    expect(body.text.startsWith('deploy with key ')).toBe(true)
+    expect(body.text).not.toContain('sk-ant-api03-abcdefghijklmnopqrstu')
+  })
+
+  test('needs a signed-in Telegram user, a non-empty recording, and says why transcription failed', async () => {
+    const calls: number[] = []
+    const failing = handlerWith({ transcribe: async () => { calls.push(1); throw new Error('speech worker exited (1)') } })
+    expect((await failing([1], 'hash=x')).status).toBe(401)
+    expect((await failing([])).status).toBe(400)
+    expect(calls).toEqual([])
+    const res = await failing([1])
+    expect(res.status).toBe(422)
+    expect((await res.json()).error).toBe('could not transcribe: speech worker exited (1)')
+    expect((await handlerWith()([1])).status).toBe(501)
+  })
 })

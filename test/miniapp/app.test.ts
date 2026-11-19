@@ -122,13 +122,39 @@ class FakeElement extends FakeNode {
 const appSource = readFileSync(new URL('../../src/miniapp/app.js', import.meta.url), 'utf8')
 const exposedSource = appSource.replace(/\nrefresh\(\)\s*$/, '\nglobalThis.__test = { open, refresh, state }; globalThis.__initialRefresh = refresh()')
 
-function harness(detail: Record<string, unknown>, routes: Record<string, unknown> = {}, search = '', o: { finePointer?: boolean } = {}) {
+/** A stand-in for the phone's recorder: records nothing, hands back `audio` bytes when stopped. */
+class FakeRecorder {
+  static isTypeSupported = (type: string) => type === 'audio/mp4'
+  static last: FakeRecorder | null = null
+  state = 'inactive'
+  readonly mimeType: string
+  private readonly listeners = new Map<string, ((e: { data?: Blob }) => void)[]>()
+  constructor(readonly stream: unknown, o?: { mimeType?: string }) {
+    this.mimeType = o?.mimeType ?? ''
+    FakeRecorder.last = this
+  }
+  addEventListener(name: string, fn: (e: { data?: Blob }) => void): void {
+    this.listeners.set(name, [...this.listeners.get(name) ?? [], fn])
+  }
+  start(): void { this.state = 'recording' }
+  stop(): void {
+    this.state = 'inactive'
+    for (const fn of this.listeners.get('dataavailable') ?? []) fn({ data: new Blob(['audio'], { type: this.mimeType }) })
+    for (const fn of this.listeners.get('stop') ?? []) fn({})
+  }
+}
+
+function harness(detail: Record<string, unknown>, routes: Record<string, unknown> = {}, search = '', o: { finePointer?: boolean; microphone?: boolean } = {}) {
   const root = new FakeElement('div')
   const body = new FakeElement('body')
   const toast = new FakeElement('div')
   const documentElement = new FakeElement('html')
   const fetched: string[] = []
-  const posted: { path: string; body: unknown }[] = []
+  const posted: { path: string; body: unknown; type?: string }[] = []
+  const micTracks = { stopped: 0 }
+  const navigator = o.microphone
+    ? { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: () => { micTracks.stopped++ } }] }) } }
+    : {}
   const viewportListeners = new Map<string, (() => void)[]>()
   let disabledVerticalSwipes = false
   const visualViewport = {
@@ -169,23 +195,31 @@ function harness(detail: Record<string, unknown>, routes: Record<string, unknown
     CSS: { escape: (value: string) => value },
     prompt: () => { throw new Error('window.prompt must not be used inside Telegram') },
     confirm: () => false,
-    fetch: async (path: string, init?: { method?: string; body?: string }) => {
+    fetch: async (path: string, init?: { method?: string; body?: string | Blob; headers?: Record<string, string> }) => {
       fetched.push(path)
-      if (init?.method === 'POST') posted.push({ path, body: JSON.parse(init.body ?? 'null') })
+      if (init?.method === 'POST') {
+        posted.push(init.body instanceof Blob
+          ? { path, body: await init.body.text(), type: init.headers?.['content-type'] }
+          : { path, body: JSON.parse(init.body ?? 'null') })
+      }
       const route = path in routes ? routes[path] : routes[path.split('?')[0]!]
       if (route instanceof Error) throw route
       return { ok: true, json: async () => route ?? (path === '/api/sessions' ? { sessions: [], target: null } : detail) }
     },
     setInterval: () => 1,
+    clearInterval: () => {},
     clearTimeout: () => {},
     setTimeout: () => 1,
+    navigator,
+    MediaRecorder: o.microphone ? FakeRecorder : undefined,
+    Blob,
     Date,
     Math,
     console,
   }
   runInNewContext(exposedSource, context)
   return {
-    root, body, document, documentElement, viewportListeners, visualViewport, fetched, posted, toast,
+    root, body, document, documentElement, viewportListeners, visualViewport, fetched, posted, toast, micTracks,
     get disabledVerticalSwipes() { return disabledVerticalSwipes },
     get scroller() { return find(root, el => el.className.includes('scroller'))! },
     async settleTools() {
@@ -412,6 +446,7 @@ describe('Mini App polling and composer', () => {
     await h.app.open('s1')
     const input = find(h.root, el => el.tagName === 'textarea' && el.parentNode?.className === 'composer')!
     input.value = 'deploy it'
+    fire(input, 'input')
     routes['/api/sessions/s1'] = { ...baseDetail, timeline: [{ id: 1, at: 1, kind: 'user', text: 'deploy it' }] }
     const pendingNow = () => all(h.root, el => el.className === 'msg user pending')
     fire(find(h.root, el => el.className === 'send')!, 'click')
@@ -429,6 +464,7 @@ describe('Mini App polling and composer', () => {
     await h.app.open('s1')
     const input = find(h.root, el => el.tagName === 'textarea' && el.parentNode?.className === 'composer')!
     input.value = 'deploy it'
+    fire(input, 'input')
     fire(find(h.root, el => el.className === 'send')!, 'click')
     for (let i = 0; i < 50; i++) await Promise.resolve()
     const failed = find(h.root, el => el.className === 'msg user failed')!
@@ -612,6 +648,68 @@ describe('Mini App polling and composer', () => {
     expect(messages[0]).toBe(first)
     expect(messages[1]?.textContent).toContain('new prompt')
     expect(h.fetched.some(path => path.includes('/api/sessions/s1?since=3'))).toBe(true)
+  })
+
+  test('🎙 with an empty box: record, ✓, and the Mac\'s text lands in the box to send', async () => {
+    const routes: Record<string, unknown> = { '/api/transcribe': { text: 'deploy it', language: 'en' } }
+    const h = harness(baseDetail, routes, '', { microphone: true })
+    await h.initialRefresh
+    await h.app.open('s1')
+    const composer = find(h.root, el => el.className.startsWith('composer'))!
+    const button = find(composer, el => el.tagName === 'button' && el.className.startsWith('send'))!
+    const input = find(composer, el => el.tagName === 'textarea')!
+    expect(button.className).toBe('send mic')
+    fire(button, 'click')
+    for (let i = 0; i < 5; i++) await Promise.resolve()
+    expect(composer.className).toBe('composer recording')
+    expect(button.className).toBe('send done')
+    fire(button, 'click')
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    expect(h.posted).toEqual([{ path: '/api/transcribe', body: 'audio', type: 'audio/mp4' }])
+    expect(h.micTracks.stopped).toBe(1)
+    expect(input.value).toBe('deploy it')
+    expect(composer.className).toBe('composer')
+    expect(button.className).toBe('send')
+    expect(h.posted.some(p => p.path.endsWith('/command'))).toBe(false)
+  })
+
+  test('🎙 ✕ throws the recording away; a failed transcription keeps it for ↻', async () => {
+    const routes: Record<string, unknown> = { '/api/transcribe': new Error('offline') }
+    const h = harness(baseDetail, routes, '', { microphone: true })
+    await h.initialRefresh
+    await h.app.open('s1')
+    const composer = find(h.root, el => el.className.startsWith('composer'))!
+    const button = find(composer, el => el.tagName === 'button' && el.className.startsWith('send'))!
+    const input = find(composer, el => el.tagName === 'textarea')!
+    fire(button, 'click')
+    for (let i = 0; i < 5; i++) await Promise.resolve()
+    fire(find(composer, el => el.className === 'rec-cancel')!, 'click')
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    expect(h.posted).toEqual([])
+    expect(h.micTracks.stopped).toBe(1)
+    expect(button.className).toBe('send mic')
+
+    fire(button, 'click')
+    for (let i = 0; i < 5; i++) await Promise.resolve()
+    fire(button, 'click')
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    expect(button.className).toBe('send retry')
+    expect(h.toast.textContent).toContain('tap ↻ to try again')
+    routes['/api/transcribe'] = { text: 'second try' }
+    fire(button, 'click')
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    expect(h.posted.map(p => p.body)).toEqual(['audio', 'audio'])
+    expect(input.value).toBe('second try')
+  })
+
+  test('🎙 without microphone access in this Telegram explains the keyboard alternative', async () => {
+    const h = harness(baseDetail)
+    await h.initialRefresh
+    await h.app.open('s1')
+    fire(find(h.root, el => el.className === 'send mic')!, 'click')
+    for (let i = 0; i < 5; i++) await Promise.resolve()
+    expect(h.toast.textContent).toContain('keyboard dictates')
+    expect(find(h.root, el => el.className.startsWith('composer'))!.className).toBe('composer')
   })
 
   test('an unchanged response does not mutate the chat', async () => {

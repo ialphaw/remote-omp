@@ -63,15 +63,17 @@ const FADE_IN = [{ opacity: 0 }, { opacity: 1 }]
 
 const API_TIMEOUT_MS = 15_000
 
-async function api(path, body) {
+/** `body`: an object (sent as JSON) or a Blob (a recording, sent as is with its type). */
+async function api(path, body, timeoutMs = API_TIMEOUT_MS) {
   // A dead tunnel can leave a request hanging with no error; time out so the user sees a failure instead of nothing.
-  const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(API_TIMEOUT_MS) : undefined
+  const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined
+  const raw = typeof Blob !== 'undefined' && body instanceof Blob
   let res
   try {
     res = await fetch(path, {
       method: body ? 'POST' : 'GET',
-      headers: { 'content-type': 'application/json', 'x-telegram-init-data': initData },
-      body: body ? JSON.stringify(body) : undefined,
+      headers: { 'content-type': raw ? body.type || 'application/octet-stream' : 'application/json', 'x-telegram-init-data': initData },
+      body: body ? raw ? body : JSON.stringify(body) : undefined,
       signal,
     })
   } catch (err) {
@@ -174,6 +176,8 @@ function homeCard(s) {
 
 function buildList() {
   const app = document.getElementById('app')
+  elements.composer = null
+  elements.send = null
   const header = h('header', { class: 'top' },
     h('div', { class: 'brand' }, 'Sessions'),
     h('span', { class: 'meta' }))
@@ -278,6 +282,7 @@ function buildSession() {
       state.composerDraft = e.target.value
       e.target.style.height = 'auto'
       e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`
+      syncSendButton()
     },
     // While typing, the dock shrinks to the message box: strips and chips hide so the chat keeps the space above
     // the keyboard. If you were at the latest message you stay there (same frame, no jump); if you were reading
@@ -304,7 +309,14 @@ function buildSession() {
   }, input)
   /** Closes the on-screen keyboard (blurs the message box) if it is open. */
   const hideKeyboard = () => { if (document.activeElement === input) input.blur() }
-  const sendButton = h('button', { class: 'send', 'aria-label': 'Send', onclick: () => sendPrompt() }, '↑')
+  // One button: ↑ sends what is in the box; with the box empty it is 🎙 (talk instead of typing).
+  const sendButton = h('button', { class: 'send', 'aria-label': 'Send', onclick: () => composerAction() }, '↑')
+  // While recording: ✕ throws the recording away; the box shows a timer and how loud it hears you.
+  const cancelButton = h('button', { class: 'rec-cancel', 'aria-label': 'Cancel recording', onclick: () => stopDictation(true) })
+  const recStatus = h('div', { class: 'rec-status', 'aria-live': 'polite' },
+    h('span', { class: 'rec-dot' }), h('span', { class: 'rec-time' }, '0:00'),
+    h('span', { class: 'rec-hint listening' }, 'Listening… tap ✓ when done'),
+    h('span', { class: 'rec-hint working' }, 'Turning it into text…'))
   // Icons are drawn in CSS (centred chevrons), not text glyphs, which sit off-centre in iOS fonts.
   // Only while typing: closes the keyboard. pointerdown + preventDefault so the tap itself does not refocus the box.
   const hideButton = h('button', { class: 'kbd-hide', 'aria-label': 'Hide keyboard', onpointerdown: e => { e.preventDefault(); hideKeyboard() } })
@@ -322,7 +334,7 @@ function buildSession() {
     agentStrip,
     todoStrip,
     chips,
-    h('div', { class: 'composer' }, hideButton, input, sendButton))
+    h('div', { class: 'composer' }, hideButton, cancelButton, input, recStatus, sendButton))
   app.replaceChildren(header, scroller, dock)
   elements.jumpButton = jumpButton
   elements.atEnd = true
@@ -354,6 +366,11 @@ function buildSession() {
   elements.dock = dock
   elements.input = input
   elements.send = sendButton
+  elements.composer = sendButton.parentNode
+  elements.recStatus = recStatus
+  elements.failedRecording = null
+  elements.offline = false
+  syncSendButton()
   elements.errorSignature = ''
   elements.staleNode = null
   elements.staleSignature = null
@@ -467,6 +484,7 @@ function sendPrompt() {
   elements.input.value = ''
   elements.input.style.height = 'auto'
   state.composerDraft = ''
+  syncSendButton()
   return deliverPrompt(text)
 }
 
@@ -520,8 +538,161 @@ function takeComposerText() {
     elements.input.value = ''
     elements.input.style.height = 'auto'
     state.composerDraft = ''
+    syncSendButton()
   }
   return text
+}
+
+/** Recording in progress: { recorder, stream, startedAt, timer, cancelled, audio }. */
+let dictation = null
+const DICTATION_MAX_MS = 3 * 60_000
+
+/**
+ * What the round button does and shows: ↑ send (text in the box), 🎙 start talking (empty box), ↻ retry the last
+ * recording (its transcription failed), ✓ stop and transcribe (recording), spinner (transcribing).
+ */
+function sendMode() {
+  if (dictation) return 'done'
+  if (elements.composer?.className.includes('transcribing')) return 'busy'
+  if (elements.input.value.trim()) return 'send'
+  return elements.failedRecording ? 'retry' : 'mic'
+}
+
+function syncSendButton() {
+  const button = elements.send
+  if (!button) return
+  const mode = sendMode()
+  const className = mode === 'send' ? 'send' : `send ${mode}`
+  if (button.className !== className) {
+    button.className = className
+    button.textContent = mode === 'send' ? '↑' : ''
+    button.setAttribute('aria-label', { send: 'Send', mic: 'Talk instead of typing', retry: 'Transcribe the last recording again', done: 'Stop and transcribe', busy: 'Transcribing' }[mode])
+  }
+  const disabled = Boolean(elements.offline) || mode === 'busy'
+  if (button.disabled !== disabled) button.disabled = disabled
+}
+
+function composerAction() {
+  const mode = sendMode()
+  if (mode === 'send') return sendPrompt()
+  if (mode === 'done') return stopDictation(false)
+  if (mode === 'retry') return transcribe(elements.failedRecording)
+  if (mode === 'mic') return startDictation()
+}
+
+function setComposerState(name) {
+  elements.composer.className = name ? `composer ${name}` : 'composer'
+  syncSendButton()
+}
+
+/** The recorder format ffmpeg on the Mac reads: iPhone records AAC in MP4, Chrome Opus in WebM. */
+function recordingType() {
+  const types = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus']
+  return types.find(t => MediaRecorder.isTypeSupported?.(t)) || ''
+}
+
+async function startDictation() {
+  if (dictation || !elements.composer) return
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    return toast('🎙 This Telegram cannot record here. The 🎙 key on the keyboard dictates too.')
+  }
+  let stream
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+  } catch (e) {
+    return toast(e && e.name === 'NotAllowedError' ? '🎙 Microphone access was refused (Telegram or iOS settings).' : `🎙 ${e?.message || 'no microphone'}`)
+  }
+  const type = recordingType()
+  const recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined)
+  const chunks = []
+  const session = { recorder, stream, chunks, startedAt: Date.now(), cancelled: false, type: recorder.mimeType || type || 'audio/mp4' }
+  dictation = session
+  elements.failedRecording = null
+  recorder.addEventListener('dataavailable', e => { if (e.data && e.data.size) chunks.push(e.data) })
+  recorder.addEventListener('stop', () => {
+    for (const track of stream.getTracks()) track.stop()
+    if (!session.cancelled) transcribe(new Blob(chunks, { type: session.type }))
+  })
+  recorder.start()
+  hapticTap()
+  setComposerState('recording')
+  const time = elements.recStatus.children[1]
+  const tick = () => {
+    if (dictation !== session) return
+    const s = Math.floor((Date.now() - session.startedAt) / 1000)
+    time.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+    if (Date.now() - session.startedAt >= DICTATION_MAX_MS) stopDictation(false)
+  }
+  tick()
+  session.timer = setInterval(tick, 250)
+  meterLevel(session)
+}
+
+/** The red dot grows with your voice, so you can see it hears you. */
+function meterLevel(session) {
+  const Context = window.AudioContext || window.webkitAudioContext
+  if (!Context || typeof requestAnimationFrame !== 'function') return
+  try {
+    const ctx = new Context()
+    const analyser = ctx.createAnalyser()
+    analyser.fftSize = 512
+    ctx.createMediaStreamSource(session.stream).connect(analyser)
+    session.audio = ctx
+    const samples = new Uint8Array(analyser.fftSize)
+    const dot = elements.recStatus.children[0]
+    const frame = () => {
+      if (dictation !== session) return
+      analyser.getByteTimeDomainData(samples)
+      let peak = 0
+      for (const v of samples) peak = Math.max(peak, Math.abs(v - 128))
+      dot.style.transform = `scale(${1 + Math.min(1, peak / 48) * 0.9})`
+      requestAnimationFrame(frame)
+    }
+    requestAnimationFrame(frame)
+  } catch { /* the timer alone still shows it is recording */ }
+}
+
+function stopDictation(cancel) {
+  const session = dictation
+  if (!session) return
+  dictation = null
+  session.cancelled = cancel
+  clearInterval(session.timer)
+  session.audio?.close?.()
+  if (session.recorder.state !== 'inactive') session.recorder.stop()
+  else for (const track of session.stream.getTracks()) track.stop()
+  hapticTap()
+  if (elements.composer) setComposerState(cancel ? '' : 'transcribing')
+}
+
+function hapticTap() {
+  tg?.HapticFeedback?.impactOccurred?.('light')
+}
+
+/** The Mac turns the recording into text, which lands in the box for you to read over and send. */
+async function transcribe(audio) {
+  const composer = elements.composer
+  if (!composer) return
+  elements.failedRecording = null
+  setComposerState('transcribing')
+  // Text only lands in the box it was recorded for: not in another session opened meanwhile.
+  const here = () => elements.composer === composer
+  try {
+    const r = await api('/api/transcribe', audio, 120_000)
+    if (!here()) return
+    if (!r.text) return toast('🎙 Heard nothing in that recording.')
+    const before = elements.input.value.replace(/\s+$/, '')
+    elements.input.value = before ? `${before} ${r.text}` : r.text
+    state.composerDraft = elements.input.value
+    elements.input.style.height = 'auto'
+    elements.input.style.height = `${Math.min(elements.input.scrollHeight || 32, 120)}px`
+  } catch (e) {
+    if (!here()) return
+    elements.failedRecording = audio
+    toast(`✗ ${e.message} · tap ↻ to try again`)
+  } finally {
+    if (here()) setComposerState('')
+  }
 }
 
 function confirmAction(message) {
@@ -556,7 +727,8 @@ function updateHeader(d) {
   }
   const offline = status === 'offline'
   if (elements.input.disabled !== offline) elements.input.disabled = offline
-  if (elements.send.disabled !== offline) elements.send.disabled = offline
+  elements.offline = offline
+  syncSendButton()
   const placeholder = offline ? 'Session offline' : status === 'working' ? 'Steer the running turn' : 'Message…'
   if (elements.input.placeholder !== placeholder) elements.input.setAttribute('placeholder', placeholder)
   const chipsSignature = `${status}:${offline}`
@@ -1261,6 +1433,7 @@ function md(src) {
 
 /** `direction`: 1 opening a session (the new screen comes from the right), -1 going back (from the left). */
 function render(direction = 0) {
+  stopDictation(true)
   if (elements.sheet) elements.sheet.remove()
   elements.sheet = null
   elements.sheetPanel = null

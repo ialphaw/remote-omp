@@ -12,6 +12,11 @@ export interface Config {
   summaryModel: string
   summaryEnabled: boolean
   ompBin: string
+  /** uv, which runs the Whisper worker in its own Python environment; null switches speech-to-text off. */
+  uvBin: string | null
+  sttModelDir: string
+  /** Languages you dictate in (Whisper codes); detection chooses among these. */
+  sttLanguages: string[]
 }
 
 function parseEnvFile(file: string): Record<string, string> {
@@ -38,6 +43,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   if (!botToken) throw new Error(`TELEGRAM_BOT_TOKEN missing (set it in ${file})`)
   const allowedUserId = Number(get('TELEGRAM_ALLOWED_USER_ID'))
   if (!Number.isInteger(allowedUserId) || allowedUserId <= 0) throw new Error(`TELEGRAM_ALLOWED_USER_ID missing or invalid (set it in ${file})`)
+  const searchPath = [process.env.PATH, '/opt/homebrew/bin', '/usr/local/bin', `${home}/.bun/bin`, `${home}/.local/bin`].filter(Boolean).join(':')
   return {
     botToken,
     allowedUserId,
@@ -46,8 +52,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     home,
     summaryModel: get('REMOTE_OMP_SUMMARY_MODEL') ?? 'haiku',
     summaryEnabled: get('REMOTE_OMP_SUMMARY') !== 'off',
-    ompBin: get('OMP_BIN') ?? Bun.which('omp', {
-      PATH: [process.env.PATH, '/opt/homebrew/bin', '/usr/local/bin', `${home}/.bun/bin`, `${home}/.local/bin`].filter(Boolean).join(':'),
-    }) ?? 'omp',
+    ompBin: get('OMP_BIN') ?? Bun.which('omp', { PATH: searchPath }) ?? 'omp',
+    uvBin: get('REMOTE_OMP_STT') === 'off' ? null : get('UV_BIN') ?? Bun.which('uv', { PATH: searchPath }),
+    sttModelDir: get('REMOTE_OMP_STT_MODEL') ?? join(remoteDir(home), 'models', 'whisper-large-v3-turbo'),
+    sttLanguages: (get('REMOTE_OMP_STT_LANGUAGES') ?? 'en,fa').split(',').map(s => s.trim()).filter(Boolean),
   }
 }

@@ -685,6 +685,74 @@ html.typing .top, html.typing .composer { background: rgb(255 255 255 / .94); }
 .top { transition: background-color 200ms ease; }
 .composer { transition: box-shadow 160ms ease, background-color 200ms ease; }
 
+/* 🎙 Talk instead of typing. The round button is ↑ with text in the box, otherwise mic / ✓ (recording) / spinner
+   (transcribing) / ↻ (retry). Icons are SVG masks in currentColor, so they sit exactly centred. */
+.send.mic::before, .send.done::before, .send.retry::before {
+  content: "";
+  width: 18px;
+  height: 18px;
+  background: currentColor;
+  -webkit-mask: var(--icon) center / contain no-repeat;
+  mask: var(--icon) center / contain no-repeat;
+}
+.send.mic { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z'/%3E%3C/svg%3E"); }
+.send.done { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z'/%3E%3C/svg%3E"); }
+.send.retry { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.73 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z'/%3E%3C/svg%3E"); }
+.send.busy:disabled { background: var(--accent); }
+.send.busy::before {
+  content: "";
+  width: 16px;
+  height: 16px;
+  border: 2px solid rgb(255 255 255 / .35);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: spin .8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.rec-cancel, .rec-status { display: none; }
+.composer.recording textarea, .composer.recording .kbd-hide,
+.composer.transcribing textarea, .composer.transcribing .kbd-hide { display: none; }
+.composer.recording .rec-cancel {
+  position: relative;
+  display: block;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  margin-left: -6px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(208 72 60 / .1);
+  color: var(--red);
+  animation: pop-in 180ms cubic-bezier(.2, .8, .2, 1);
+}
+.rec-cancel::before, .rec-cancel::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 14px;
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+.rec-cancel::after { transform: translate(-50%, -50%) rotate(-45deg); }
+.composer.recording .rec-status, .composer.transcribing .rec-status {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  height: 32px;
+  animation: rise-in 200ms cubic-bezier(.2, .8, .2, 1);
+}
+.rec-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--red); transition: transform 90ms linear; }
+.rec-time { flex: none; font-variant-numeric: tabular-nums; font-size: 15px; font-weight: 600; color: var(--ink); }
+.rec-hint { overflow: hidden; color: var(--muted); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.composer.recording .rec-hint.working,
+.composer.transcribing .rec-dot, .composer.transcribing .rec-time, .composer.transcribing .rec-hint.listening { display: none; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
