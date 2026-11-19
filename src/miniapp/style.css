@@ -621,9 +621,13 @@ html, body { background: #e6f0fc; }
 .job-label { margin: 6px 0 0 20px; padding: 7px 9px; overflow-x: auto; border-radius: 8px; background: #f2f8fd; color: var(--tool-ink); font: 11.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
 
 /* While typing (keyboard open) the dock is just the message box, so the chat keeps the space above the keyboard;
-   a ⌄ button in the box closes the keyboard (tapping the chat does too). */
+   a ⌄ button in the box closes the keyboard. */
 .dock.typing > .job-strip, .dock.typing > .agent-strip, .dock.typing > .todo-strip, .dock.typing > .chips { display: none; }
 .dock.typing { padding-top: 6px; }
+/* While the keyboard slides, no backdrop blur and no moving waves: re-blurring every frame makes iPhones stutter. */
+html.typing *, html.typing *::before, html.typing *::after { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+html.typing .scene .wave { animation-play-state: paused; }
+html.typing .top, html.typing .composer { background: rgb(255 255 255 / .94); }
 .kbd-hide { display: none; }
 .dock.typing .kbd-hide {
   display: grid;
@@ -637,8 +641,16 @@ html, body { background: #e6f0fc; }
   border-radius: 50%;
   background: rgb(59 130 196 / .1);
   color: #2f6fb0;
-  font-size: 20px;
-  line-height: 1;
+}
+/* Chevrons drawn from two borders of a rotated square; the shift puts the visible "V"/arrow in the optical centre. */
+.kbd-hide::before, .jump-end::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  border-radius: 1px;
+  transform: translateY(-2.5px) rotate(45deg);
 }
 
 /* ↓ back to the latest message: floats just above the dock while you are scrolled up. */
@@ -659,7 +671,6 @@ html, body { background: #e6f0fc; }
   backdrop-filter: blur(10px);
   box-shadow: 0 4px 14px rgb(40 80 130 / .18);
   color: #2f6fb0;
-  font-size: 18px;
 }
 .jump-end[hidden] { display: none; }
 

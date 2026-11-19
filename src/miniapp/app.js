@@ -258,21 +258,10 @@ function buildSession() {
     },
     // While typing, the dock shrinks to the message box: strips and chips hide so the chat keeps the space above
     // the keyboard. If you were at the latest message you stay there (same frame, no jump); if you were reading
-    // further up, nothing moves. The class is removed a moment after blur, so a tapped button does not move away.
-    onfocus: () => {
-      clearTimeout(elements.typingTimer)
-      const atEnd = elements.atEnd
-      dock.className = 'dock typing'
-      if (atEnd) scrollToEnd()
-    },
-    onblur: () => {
-      clearTimeout(elements.typingTimer)
-      elements.typingTimer = setTimeout(() => {
-        const atEnd = elements.atEnd
-        dock.className = 'dock'
-        if (atEnd) scrollToEnd()
-      }, 150)
-    },
+    // further up, nothing moves. The composer sits at the bottom, so restoring the strips on blur never moves the
+    // send button under your finger.
+    onfocus: () => setTyping(true),
+    onblur: () => setTyping(false),
     // Desktop (fine pointer): Enter sends, Shift+Enter is a new line. Phones keep Enter as a new line and use the send button.
     onkeydown: e => {
       if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return
@@ -282,13 +271,24 @@ function buildSession() {
     },
   })
   input.value = state.composerDraft
+  /**
+   * Typing mode. Besides the smaller dock, `html.typing` switches off backdrop blur and the wave animation: re-blurring
+   * every frame while the keyboard slides is what made it feel slow on iPhone.
+   */
+  const setTyping = on => {
+    const atEnd = elements.atEnd
+    dock.className = on ? 'dock typing' : 'dock'
+    document.documentElement.className = on ? 'typing' : ''
+    if (atEnd) scrollToEnd()
+  }
   /** Closes the on-screen keyboard (blurs the message box) if it is open. */
   const hideKeyboard = () => { if (document.activeElement === input) input.blur() }
   const sendButton = h('button', { class: 'send', 'aria-label': 'Send', onclick: () => sendPrompt() }, '↑')
+  // Icons are drawn in CSS (centred chevrons), not text glyphs, which sit off-centre in iOS fonts.
   // Only while typing: closes the keyboard. pointerdown + preventDefault so the tap itself does not refocus the box.
-  const hideButton = h('button', { class: 'kbd-hide', 'aria-label': 'Hide keyboard', onpointerdown: e => { e.preventDefault(); hideKeyboard() } }, '⌄')
+  const hideButton = h('button', { class: 'kbd-hide', 'aria-label': 'Hide keyboard', onpointerdown: e => { e.preventDefault(); hideKeyboard() } })
   // Shown when you have scrolled up: back to the latest message. pointerdown + preventDefault keeps the keyboard open.
-  const jumpButton = h('button', { class: 'jump-end', hidden: true, 'aria-label': 'Latest message', onpointerdown: e => { e.preventDefault(); scrollToEnd() } }, '↓')
+  const jumpButton = h('button', { class: 'jump-end', hidden: true, 'aria-label': 'Latest message', onpointerdown: e => { e.preventDefault(); scrollToEnd() } })
   // Shown when the session has an OMP todo list: progress plus the current task; tap for the whole list.
   const todoStrip = h('button', { class: 'todo-strip', hidden: true, onclick: () => setSheet('todos'), 'aria-label': 'Todo list' })
   // Shown while subagents run: how many, and what the newest one is doing; tap for all of them.
