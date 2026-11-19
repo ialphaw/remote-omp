@@ -56,6 +56,7 @@ function summary(r: SessionRecord) {
     stale: r.stale,
     lastSummary: r.lastSummary,
     needsYou: needsYouText(r),
+    agentsRunning: [...r.subagents.values()].filter(s => s.status === 'running').length,
   }
 }
 

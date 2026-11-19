@@ -3,6 +3,7 @@ import { formatDuration } from './telegram/format'
 
 /** Only the newest tool calls keep their images, so a long session cannot pile up hundreds of megabytes. */
 const IMAGE_ITEMS_MAX = 30
+const FINISHED_SUBAGENTS_MAX = 20
 
 function capImages(timeline: TimelineItem[]): void {
   let kept = 0
@@ -258,6 +259,9 @@ export class SessionRegistry {
       case 'subagent': {
         const prev = rec.subagents.get(ev.agent.id)
         rec.subagents.set(ev.agent.id, { ...ev.agent, timeline: prev?.timeline ?? [] })
+        // Keep every running agent but only the newest finished ones, so a long session's list stays readable.
+        const finished = [...rec.subagents.values()].filter(s => s.status !== 'running')
+        for (const old of finished.slice(0, Math.max(0, finished.length - FINISHED_SUBAGENTS_MAX))) rec.subagents.delete(old.id)
         break
       }
       case 'subagent_message': {

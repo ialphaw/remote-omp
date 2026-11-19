@@ -122,7 +122,7 @@ function sessionOrder(a, b) {
 }
 
 function cardSignature(s) {
-  return JSON.stringify([s.title, s.status, s.needsYou, s.compacting, s.currentTool, s.lastSummary, s.cwd, s.project])
+  return JSON.stringify([s.title, s.status, s.needsYou, s.compacting, s.currentTool, s.lastSummary, s.cwd, s.project, s.agentsRunning || 0])
 }
 
 function homeCard(s) {
@@ -135,7 +135,8 @@ function homeCard(s) {
       h('span', { class: `dot st-${s.status}`, 'aria-hidden': 'true' }),
       h('span', { class: 'name' }, s.title),
       h('span', { class: 'age' }, statusLabel(s))),
-    h('span', { class: 'sub' }, homeSubtitle(s)))
+    h('span', { class: 'sub' }, homeSubtitle(s)),
+    s.agentsRunning ? h('span', { class: 'agents-pill' }, h('i', { 'aria-hidden': 'true' }), `${s.agentsRunning} ${s.agentsRunning === 1 ? 'subagent' : 'subagents'} running`) : null)
   return { node, signature: cardSignature(s) }
 }
 
@@ -250,7 +251,10 @@ function buildSession() {
   const sendButton = h('button', { class: 'send', 'aria-label': 'Send', onclick: () => sendPrompt() }, '↑')
   // Shown when the session has an OMP todo list: progress plus the current task; tap for the whole list.
   const todoStrip = h('button', { class: 'todo-strip', hidden: true, onclick: () => setSheet('todos'), 'aria-label': 'Todo list' })
+  // Shown while subagents run: how many, and what the newest one is doing; tap for all of them.
+  const agentStrip = h('button', { class: 'agent-strip', hidden: true, onclick: () => setSheet('agents'), 'aria-label': 'Subagents' })
   const dock = h('footer', { class: 'dock' },
+    agentStrip,
     todoStrip,
     chips,
     h('div', { class: 'composer' }, input, sendButton))
@@ -265,6 +269,8 @@ function buildSession() {
   elements.meta = header.children[2]
   elements.todoStrip = todoStrip
   elements.todoSignature = null
+  elements.agentStrip = agentStrip
+  elements.agentSignature = null
   elements.info = header.children[3]
   elements.scroller = scroller
   elements.error = scroller.children[0]
@@ -704,6 +710,7 @@ function patchSession() {
   const chatChanged = patchChat(d)
   patchRequests(d)
   patchTodos(d)
+  patchAgents(d)
   elements.requests.hidden = (d.approvals || []).length + (d.requests || []).length === 0
   if (state.sheet) updateSheet()
   if (follow && (chatChanged || state.stickToEnd)) scrollToEnd()
@@ -760,9 +767,10 @@ function updateSheet(force = false) {
     document.getElementById('app').append(elements.sheet)
   }
   const head = h('div', { class: 'palette-head' },
-    h('strong', {}, state.sheet === 'info' ? 'Session info' : state.sheet === 'todos' ? 'Todo list' : 'Controls'),
+    h('strong', {}, { info: 'Session info', todos: 'Todo list', agents: 'Subagents' }[state.sheet] || 'Controls'),
     h('button', { class: 'close-sheet', onclick: () => setSheet(null), 'aria-label': 'Close' }, 'Close'))
-  elements.sheetBody.replaceChildren(...(state.sheet === 'info' ? infoContent(d) : state.sheet === 'todos' ? todosContent(d) : commandContent(d)))
+  const content = { info: infoContent, todos: todosContent, agents: agentsContent }[state.sheet] || commandContent
+  elements.sheetBody.replaceChildren(...content(d))
   elements.sheetPanel.replaceChildren(head, elements.sheetBody)
 }
 
@@ -791,19 +799,64 @@ function infoContent(d) {
       })),
     h('section', { class: 'info-section' },
       h('h3', {}, `Subagents · ${(d.subagents || []).length}`),
-      (d.subagents || []).length === 0 ? h('p', { class: 'muted' }, 'None spawned') : null,
-      ...(d.subagents || []).map(s => h('button', {
-        class: `subagent st-${s.status === 'running' ? 'working' : s.status === 'failed' ? 'offline' : 'idle'}`,
-        onclick: () => { state.openSub = state.openSub === s.id ? null : s.id; updateSheet(true) },
-      },
-        h('span', { class: 'subagent-row' },
-          h('span', { class: 'dot', 'aria-hidden': 'true' }),
-          h('span', {}, s.id),
-          h('span', { class: 'muted' }, shortModel(s.model))),
-        s.activity ? h('span', { class: 'subagent-activity' }, `$ ${s.activity}`) : null,
-        state.openSub === s.id ? h('div', { class: 'subagent-log md' }, ...(s.timeline?.length ? s.timeline.flatMap(t => md(typeof t === 'string' ? t : t.text || '')) : ['No replies yet'])) : null))),
+      (d.subagents || []).length === 0
+        ? h('p', { class: 'muted' }, 'None spawned')
+        : h('button', { class: 'action', onclick: () => setSheet('agents') }, 'Show subagents')),
   ]
   return nodes
+}
+
+const agentState = s => s.status === 'running' ? 'working' : s.status === 'failed' ? 'offline' : 'idle'
+
+/** Running first (newest first), then finished (most recently ended first). */
+function sortedAgents(d) {
+  const running = (d.subagents || []).filter(s => s.status === 'running').sort((a, b) => b.startedAt - a.startedAt)
+  const finished = (d.subagents || []).filter(s => s.status !== 'running').sort((a, b) => (b.endedAt || 0) - (a.endedAt || 0))
+  return [...running, ...finished]
+}
+
+function agentsContent(d) {
+  const agents = sortedAgents(d)
+  if (!agents.length) return [h('p', { class: 'muted' }, 'No subagents in this session yet.')]
+  return agents.map(s => {
+    const open = state.openSub === s.id
+    const time = s.status === 'running' ? `running ${elapsed(Date.now() - s.startedAt)}` : `${s.status} · ${elapsed((s.endedAt || s.startedAt) - s.startedAt)}`
+    return h('button', {
+      class: `subagent st-${agentState(s)}${open ? ' open' : ''}`,
+      onclick: () => { state.openSub = open ? null : s.id; updateSheet(true) },
+    },
+      h('span', { class: 'subagent-row' },
+        h('span', { class: 'dot', 'aria-hidden': 'true' }),
+        h('span', { class: 'subagent-name' }, h('b', {}, s.id), s.name && s.name !== s.id ? h('span', { class: 'muted' }, ` · ${s.name}`) : null),
+        h('span', { class: 'muted' }, time)),
+      h('span', { class: 'subagent-activity' }, s.activity ? `$ ${s.activity}` : shortModel(s.model)),
+      open ? h('div', { class: 'subagent-log md' }, ...(s.timeline?.length ? s.timeline.flatMap(t => md(typeof t === 'string' ? t : t.text || '')) : ['No replies yet'])) : null)
+  })
+}
+
+function patchAgents(d) {
+  const running = sortedAgents(d).filter(s => s.status === 'running')
+  elements.agentStrip.hidden = running.length === 0
+  if (!running.length) {
+    if (elements.agentSignature !== '') elements.agentStrip.replaceChildren()
+    elements.agentSignature = ''
+    return
+  }
+  const first = running[0]
+  const head = `${running.length} ${running.length === 1 ? 'subagent' : 'subagents'} running`
+  const now = `${first.id}: ${first.activity || 'starting…'}`
+  const signature = JSON.stringify([running.length, now])
+  if (signature !== elements.agentSignature) {
+    elements.agentSignature = signature
+    elements.agentStrip.replaceChildren(
+      h('span', { class: 'agent-strip-head' },
+        h('span', { class: 'agent-dots', 'aria-hidden': 'true' }, ...running.slice(0, 5).map(() => h('i'))),
+        h('b', {}, head),
+        h('span', { class: 'agent-time muted' })),
+      h('span', { class: 'agent-strip-now' }, now))
+  }
+  // The elapsed time ticks on every poll without rebuilding the strip.
+  elements.agentStrip.children[0].children[2].textContent = elapsed(Date.now() - first.startedAt)
 }
 
 function commandContent(d) {
@@ -971,7 +1024,10 @@ async function refresh() {
         updateError()
         if (state.detail) {
           updateHeader(state.detail)
-          if (elements.chat) patchLive(state.detail)
+          if (elements.chat) {
+            patchLive(state.detail)
+            patchAgents(state.detail)
+          }
         }
         return
       }

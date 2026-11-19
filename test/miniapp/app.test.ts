@@ -358,6 +358,30 @@ describe('Mini App home and navigation', () => {
   })
 })
 
+describe('Mini App subagents', () => {
+  const sub = (id: string, status: string, activity: string, startedAt: number) => ({ id, name: 'task', parentId: 'Main', model: 'a/haiku', status, activity, startedAt, endedAt: status === 'running' ? null : startedAt + 1000, timeline: [] })
+
+  test('a strip shows how many run and what the newest is doing, and opens the subagents sheet', async () => {
+    const now = Date.now()
+    const h = harness({ ...baseDetail, subagents: [sub('Old', 'done', '', now - 90_000), sub('Armadillo', 'running', 'bash bun test', now - 65_000), sub('Badger', 'running', 'read README.md', now - 5_000)] })
+    await h.initialRefresh
+    await h.app.open('s1')
+    const strip = find(h.root, el => el.className === 'agent-strip')!
+    expect(strip.hidden).toBe(false)
+    expect(strip.textContent).toMatch(/^2 subagents running\d+s?Badger: read README\.md$/)
+    fire(strip, 'click')
+    expect(h.app.state.sheet).toBe('agents')
+    expect(all(h.root, el => el.className.startsWith('subagent ')).map(el => el.className)).toEqual(['subagent st-working', 'subagent st-working', 'subagent st-idle'])
+  })
+
+  test('session cards say how many subagents are running', async () => {
+    const sessions = [{ sessionId: 's1', title: 'busy', status: 'working', lastActivity: 1, agentsRunning: 3 }, { sessionId: 's2', title: 'calm', status: 'idle', lastActivity: 1, agentsRunning: 0 }]
+    const h = harness(baseDetail, { '/api/sessions': { sessions, target: null } })
+    await h.initialRefresh
+    expect(all(h.root, el => el.className === 'agents-pill').map(el => el.textContent)).toEqual(['3 subagents running'])
+  })
+})
+
 describe('Mini App todo list', () => {
   test('a strip shows progress and the current task, and opens the full list', async () => {
     const todos = [{ name: 'Ship', tasks: [{ content: 'write tests', status: 'completed' }, { content: 'deploy to staging', status: 'in_progress' }, { content: 'tell the user', status: 'pending' }] }]

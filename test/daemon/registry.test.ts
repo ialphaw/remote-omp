@@ -68,6 +68,16 @@ describe('SessionRegistry', () => {
     expect(statusOf(rec)).toBe('idle')
   })
 
+  test('keeps every running subagent but only the 20 newest finished ones', () => {
+    const r = new SessionRegistry()
+    const rec = r.connect(info)
+    const agent = (n: number, status: 'running' | 'done') => ({ id: `a${n}`, name: 'task', parentId: 'Main', model: 'm', status, activity: '', startedAt: n, endedAt: status === 'done' ? n : null })
+    r.applyEvent('s1', { kind: 'subagent', agent: agent(0, 'running') })
+    for (let n = 1; n <= 25; n++) r.applyEvent('s1', { kind: 'subagent', agent: agent(n, 'done') })
+    expect(rec.subagents.has('a0')).toBe(true)
+    expect([...rec.subagents.values()].filter(s => s.status === 'done').map(s => s.id)).toEqual(Array.from({ length: 20 }, (_, i) => `a${i + 6}`))
+  })
+
   test('settleRequest is first-answer-wins', () => {
     const r = new SessionRegistry()
     r.connect(info)
