@@ -242,8 +242,8 @@ function buildSession() {
     h('div', { class: 'session-name' }, stateDot('idle'),
       h('span', { class: 'title-block' }, h('span', { class: 'title' }, 'Connecting…'), h('span', { class: 'status-line' }))),
     h('button', { class: 'info', onclick: () => setSheet('info'), 'aria-label': 'Session info' }, h('span', { class: 'ring-label' }, 'ⓘ')))
-  // Touching the chat while typing hides the keyboard, like Telegram: the conversation gets the screen back.
-  const scroller = h('main', { class: 'scroller session-scroller', onpointerdown: () => hideKeyboard() },
+  // Scrolling the chat never closes the keyboard (only ⌄ does), so you can read back while typing.
+  const scroller = h('main', { class: 'scroller session-scroller', onscroll: () => updateAtEnd() },
     h('div', { class: 'error-slot' }),
     h('div', { class: 'stale-slot' }),
     h('div', { class: 'chat' }, h('div', { class: 'msg note chat-empty' }, 'Connecting to this session…')),
@@ -257,15 +257,21 @@ function buildSession() {
       e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`
     },
     // While typing, the dock shrinks to the message box: strips and chips hide so the chat keeps the space above
-    // the keyboard. The class is removed a moment after blur, so the layout does not jump under a tapped button.
+    // the keyboard. If you were at the latest message you stay there (same frame, no jump); if you were reading
+    // further up, nothing moves. The class is removed a moment after blur, so a tapped button does not move away.
     onfocus: () => {
       clearTimeout(elements.typingTimer)
+      const atEnd = elements.atEnd
       dock.className = 'dock typing'
-      setTimeout(scrollToEnd, 50)
+      if (atEnd) scrollToEnd()
     },
     onblur: () => {
       clearTimeout(elements.typingTimer)
-      elements.typingTimer = setTimeout(() => { dock.className = 'dock' }, 150)
+      elements.typingTimer = setTimeout(() => {
+        const atEnd = elements.atEnd
+        dock.className = 'dock'
+        if (atEnd) scrollToEnd()
+      }, 150)
     },
     // Desktop (fine pointer): Enter sends, Shift+Enter is a new line. Phones keep Enter as a new line and use the send button.
     onkeydown: e => {
@@ -281,6 +287,8 @@ function buildSession() {
   const sendButton = h('button', { class: 'send', 'aria-label': 'Send', onclick: () => sendPrompt() }, '↑')
   // Only while typing: closes the keyboard. pointerdown + preventDefault so the tap itself does not refocus the box.
   const hideButton = h('button', { class: 'kbd-hide', 'aria-label': 'Hide keyboard', onpointerdown: e => { e.preventDefault(); hideKeyboard() } }, '⌄')
+  // Shown when you have scrolled up: back to the latest message. pointerdown + preventDefault keeps the keyboard open.
+  const jumpButton = h('button', { class: 'jump-end', hidden: true, 'aria-label': 'Latest message', onpointerdown: e => { e.preventDefault(); scrollToEnd() } }, '↓')
   // Shown when the session has an OMP todo list: progress plus the current task; tap for the whole list.
   const todoStrip = h('button', { class: 'todo-strip', hidden: true, onclick: () => setSheet('todos'), 'aria-label': 'Todo list' })
   // Shown while subagents run: how many, and what the newest one is doing; tap for all of them.
@@ -288,12 +296,19 @@ function buildSession() {
   // Shown while background jobs run (what OMP shows as "Waiting for background job"); tap for all of them.
   const jobStrip = h('button', { class: 'job-strip', hidden: true, onclick: () => setSheet('jobs'), 'aria-label': 'Background jobs' })
   const dock = h('footer', { class: 'dock' },
+    jumpButton,
     jobStrip,
     agentStrip,
     todoStrip,
     chips,
     h('div', { class: 'composer' }, hideButton, input, sendButton))
   app.replaceChildren(header, scroller, dock)
+  elements.jumpButton = jumpButton
+  elements.atEnd = true
+  elements.scrollerHeight = undefined
+  // The keyboard opening/closing and the dock changing size resize the chat; whoever was at the latest message stays
+  // there instead of seeing the conversation hop.
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => updateAtEnd()).observe(scroller)
   elements.view = 'session'
   elements.header = header
   elements.back = header.children[0]
@@ -345,6 +360,24 @@ function scrollToEnd() {
   elements.scroller.scrollTop = bottom
   elements.scroller.scrollTo?.(0, bottom)
   state.stickToEnd = false
+  updateAtEnd()
+}
+
+/**
+ * Remembers whether you are at the latest message (resizes keep you there) and shows ↓ when you are not. A scroll
+ * caused by the chat changing size (keyboard opening, dock shrinking) is not you scrolling away: it re-pins to the end.
+ */
+function updateAtEnd() {
+  const scroller = elements.scroller
+  if (!scroller) return
+  const resized = elements.scrollerHeight !== undefined && scroller.clientHeight !== elements.scrollerHeight
+  elements.scrollerHeight = scroller.clientHeight
+  if (resized && elements.atEnd) {
+    scroller.scrollTop = scroller.scrollHeight
+    return
+  }
+  elements.atEnd = nearEnd()
+  if (elements.jumpButton && elements.jumpButton.hidden !== elements.atEnd) elements.jumpButton.hidden = elements.atEnd
 }
 
 function sendPrompt() {

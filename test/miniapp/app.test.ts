@@ -441,23 +441,29 @@ describe('Mini App polling and composer', () => {
     expect(find(h.root, el => el.className === 'msg user pending')).toBeUndefined()
   })
 
-  test('while typing the dock is only the message box, and touching the chat or ⌄ closes the keyboard', async () => {
+  test('while typing the dock is only the message box; scrolling keeps the keyboard, ⌄ closes it, ↓ returns to the latest', async () => {
     const h = harness({ ...baseDetail, status: 'working', todos: [{ name: 'p', tasks: [{ content: 'x', status: 'in_progress' }] }] })
     await h.initialRefresh
     await h.app.open('s1')
     const dock = find(h.root, el => el.className.startsWith('dock'))!
     const input = find(h.root, el => el.tagName === 'textarea' && el.parentNode?.className === 'composer')!
+    const jump = find(h.root, el => el.className === 'jump-end')!
     let blurs = 0
     Object.assign(input, { blur: () => { blurs++ } })
     fire(input, 'focus')
     expect(dock.className).toBe('dock typing')
     h.document.activeElement = input
+    h.scroller.scrollTop = 0
     fire(h.scroller, 'pointerdown')
+    fire(h.scroller, 'scroll')
+    expect(blurs).toBe(0)
+    expect(jump.hidden).toBe(false)
+    fire(jump, 'pointerdown')
+    expect(h.scroller.scrollTop).toBe(h.scroller.scrollHeight)
+    expect(jump.hidden).toBe(true)
+    expect(blurs).toBe(0)
     fire(find(h.root, el => el.className === 'kbd-hide')!, 'pointerdown')
-    expect(blurs).toBe(2)
-    h.document.activeElement = h.body
-    fire(h.scroller, 'pointerdown')
-    expect(blurs).toBe(2)
+    expect(blurs).toBe(1)
   })
 
   test('keeps composer identity and draft during polling', async () => {

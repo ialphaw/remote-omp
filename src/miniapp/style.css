@@ -110,7 +110,8 @@ button { cursor: pointer; }
 .accent { color: var(--accent); font-weight: 650; }
 .muted { color: var(--muted); }
 
-.session-scroller { padding: 12px 10px 16px; }
+/* No scroll anchoring: the app keeps you at the latest message itself (see updateAtEnd); anchoring fights it. */
+.session-scroller { padding: 12px 10px 16px; overflow-anchor: none; }
 .chat { display: flex; flex-direction: column; gap: 12px; }
 .msg { min-width: 0; overflow-wrap: anywhere; }
 .msg.user { display: flex; flex-direction: column; align-items: flex-end; }
@@ -639,6 +640,28 @@ html, body { background: #e6f0fc; }
   font-size: 20px;
   line-height: 1;
 }
+
+/* ↓ back to the latest message: floats just above the dock while you are scrolled up. */
+.dock { position: relative; }
+.jump-end {
+  position: absolute;
+  right: 14px;
+  bottom: calc(100% + 8px);
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 1px solid rgb(255 255 255 / .9);
+  border-radius: 50%;
+  background: rgb(255 255 255 / .85);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 4px 14px rgb(40 80 130 / .18);
+  color: #2f6fb0;
+  font-size: 18px;
+}
+.jump-end[hidden] { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
