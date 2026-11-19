@@ -508,6 +508,29 @@ html, body { background: #e6f0fc; }
 .compaction-failed .badge { border-color: #f0c9c3; background: rgb(253 240 238 / .92); color: var(--red); }
 .compaction-failed .badge b { background: var(--red); color: #fff; }
 
+/* Todo strip above the chips: progress, current task, and a segmented bar; tap opens the full list. */
+.todo-strip {
+  display: block;
+  width: calc(100% - 20px);
+  margin: 0 10px 7px;
+  padding: 7px 11px 8px;
+  border: 1px solid rgb(255 255 255 / .9);
+  border-radius: 14px;
+  background: rgb(255 255 255 / .7);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  text-align: left;
+}
+.todo-strip[hidden] { display: none; }
+.todo-strip-head { display: flex; gap: 8px; align-items: baseline; min-width: 0; font-size: 12.5px; }
+.todo-strip-head b { flex: none; color: #2f6fb0; font-weight: 650; }
+.todo-strip-now { min-width: 0; overflow: hidden; color: var(--ink); text-overflow: ellipsis; white-space: nowrap; }
+.todo-bar { display: flex; gap: 3px; margin-top: 6px; }
+.todo-bar i { flex: 1; height: 4px; border-radius: 2px; background: #dbe6f2; }
+.todo-bar i.done { background: var(--green); }
+.todo-bar i.doing { background: var(--accent); }
+.todo.dropped { color: var(--muted); text-decoration: line-through; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }

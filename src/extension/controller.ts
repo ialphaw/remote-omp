@@ -215,7 +215,12 @@ export class RemoteController {
     this.send({ type: 'hello', v: PROTOCOL_VERSION, session: this.host.sessionInfo() })
     this.emitState()
     this.sessionCost = this.host.sessionCost()
-    this.event({ kind: 'history', reason, items: historyFromEntries(this.host.history()) })
+    const entries = this.host.history()
+    this.event({ kind: 'history', reason, items: historyFromEntries(entries) })
+    // The todo list lives in the branch: the latest `todo` tool result has the whole list. Without this the phone
+    // would only see todos changed after /remote on.
+    const todos = latestTodos(entries)
+    if (todos) this.event({ kind: 'todos', phases: todos })
     this.event({ kind: 'usage', usage: { costUsd: this.sessionCost, ...this.host.contextUsage() } })
   }
 
@@ -489,4 +494,15 @@ export class RemoteController {
   private event(event: SessionEvent): void {
     this.send({ type: 'event', event })
   }
+}
+
+/** Phases from the most recent `todo` tool result in the branch, or null when the session never used the todo tool. */
+export function latestTodos(entries: unknown[]): TodoPhase[] | null {
+  for (let n = entries.length - 1; n >= 0; n--) {
+    const message = (entries[n] as { type?: string; message?: { role?: string; toolName?: string; details?: { phases?: unknown } } })
+    if (message?.type !== 'message' || message.message?.role !== 'toolResult' || message.message.toolName !== 'todo') continue
+    const phases = message.message.details?.phases
+    if (Array.isArray(phases)) return phases as TodoPhase[]
+  }
+  return null
 }

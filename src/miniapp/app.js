@@ -248,7 +248,10 @@ function buildSession() {
   })
   input.value = state.composerDraft
   const sendButton = h('button', { class: 'send', 'aria-label': 'Send', onclick: () => sendPrompt() }, '↑')
+  // Shown when the session has an OMP todo list: progress plus the current task; tap for the whole list.
+  const todoStrip = h('button', { class: 'todo-strip', hidden: true, onclick: () => setSheet('todos'), 'aria-label': 'Todo list' })
   const dock = h('footer', { class: 'dock' },
+    todoStrip,
     chips,
     h('div', { class: 'composer' }, input, sendButton))
   app.replaceChildren(header, scroller, dock)
@@ -260,6 +263,8 @@ function buildSession() {
   elements.title = elements.sessionName.children[1]
   elements.sessionAge = elements.sessionName.children[2]
   elements.meta = header.children[2]
+  elements.todoStrip = todoStrip
+  elements.todoSignature = null
   elements.info = header.children[3]
   elements.scroller = scroller
   elements.error = scroller.children[0]
@@ -651,6 +656,44 @@ function patchRequests(d) {
   elements.requests.hidden = (d.approvals || []).length + (d.requests || []).length === 0
 }
 
+function todoTasks(d) {
+  return (d.todos || []).flatMap(p => p.tasks || [])
+}
+
+function patchTodos(d) {
+  const signature = JSON.stringify(d.todos || [])
+  if (signature === elements.todoSignature) return
+  elements.todoSignature = signature
+  const tasks = todoTasks(d)
+  elements.todoStrip.hidden = tasks.length === 0
+  if (!tasks.length) return elements.todoStrip.replaceChildren()
+  const done = tasks.filter(t => t.status === 'completed').length
+  const current = tasks.find(t => t.status === 'in_progress') || tasks.find(t => t.status === 'pending')
+  elements.todoStrip.replaceChildren(
+    h('span', { class: 'todo-strip-head' },
+      h('b', {}, `☑ ${done}/${tasks.length}`),
+      h('span', { class: 'todo-strip-now' }, current ? current.content : 'All done')),
+    h('span', { class: 'todo-bar', 'aria-hidden': 'true' },
+      ...tasks.map(t => h('i', { class: t.status === 'completed' ? 'done' : t.status === 'in_progress' ? 'doing' : '' }))))
+}
+
+function todosContent(d) {
+  const phases = d.todos || []
+  if (!todoTasks(d).length) return [h('p', { class: 'muted' }, 'No todo list in this session.')]
+  return phases.map(p => {
+    const tasks = p.tasks || []
+    const done = tasks.filter(t => t.status === 'completed').length
+    return h('section', { class: 'info-section' },
+      h('h3', {}, `${p.name} · ${done}/${tasks.length}`),
+      ...tasks.map(t => {
+        const kind = t.status === 'completed' ? 'done' : t.status === 'in_progress' ? 'doing' : t.status === 'abandoned' ? 'dropped' : ''
+        return h('div', { class: `todo ${kind}` },
+          h('span', {}, kind === 'done' ? '✓' : kind === 'doing' ? '●' : kind === 'dropped' ? '–' : '○'),
+          h('span', {}, t.content))
+      }))
+  })
+}
+
 function patchSession() {
   const d = state.detail
   updateError()
@@ -660,6 +703,7 @@ function patchSession() {
   updateStale(d)
   const chatChanged = patchChat(d)
   patchRequests(d)
+  patchTodos(d)
   elements.requests.hidden = (d.approvals || []).length + (d.requests || []).length === 0
   if (state.sheet) updateSheet()
   if (follow && (chatChanged || state.stickToEnd)) scrollToEnd()
@@ -716,9 +760,9 @@ function updateSheet(force = false) {
     document.getElementById('app').append(elements.sheet)
   }
   const head = h('div', { class: 'palette-head' },
-    h('strong', {}, state.sheet === 'info' ? 'Session info' : 'Controls'),
+    h('strong', {}, state.sheet === 'info' ? 'Session info' : state.sheet === 'todos' ? 'Todo list' : 'Controls'),
     h('button', { class: 'close-sheet', onclick: () => setSheet(null), 'aria-label': 'Close' }, 'Close'))
-  elements.sheetBody.replaceChildren(...(state.sheet === 'info' ? infoContent(d) : commandContent(d)))
+  elements.sheetBody.replaceChildren(...(state.sheet === 'info' ? infoContent(d) : state.sheet === 'todos' ? todosContent(d) : commandContent(d)))
   elements.sheetPanel.replaceChildren(head, elements.sheetBody)
 }
 

@@ -358,6 +358,28 @@ describe('Mini App home and navigation', () => {
   })
 })
 
+describe('Mini App todo list', () => {
+  test('a strip shows progress and the current task, and opens the full list', async () => {
+    const todos = [{ name: 'Ship', tasks: [{ content: 'write tests', status: 'completed' }, { content: 'deploy to staging', status: 'in_progress' }, { content: 'tell the user', status: 'pending' }] }]
+    const h = harness({ ...baseDetail, todos })
+    await h.initialRefresh
+    await h.app.open('s1')
+    const strip = find(h.root, el => el.className === 'todo-strip')!
+    expect(strip.hidden).toBe(false)
+    expect(strip.textContent).toBe('☑ 1/3deploy to staging')
+    expect(all(strip, el => el.tagName === 'i').map(el => el.className)).toEqual(['done', 'doing', ''])
+    fire(strip, 'click')
+    expect(h.app.state.sheet).toBe('todos')
+  })
+
+  test('no strip when the session has no todo list', async () => {
+    const h = harness(baseDetail)
+    await h.initialRefresh
+    await h.app.open('s1')
+    expect(find(h.root, el => el.className === 'todo-strip')!.hidden).toBe(true)
+  })
+})
+
 describe('Mini App polling and composer', () => {
   test('keeps composer identity and draft during polling', async () => {
     const h = harness(baseDetail)

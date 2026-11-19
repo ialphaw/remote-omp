@@ -106,6 +106,16 @@ describe('compaction', () => {
   })
 })
 
+describe('todo list', () => {
+  test('turning remote on sends the current todo list from the branch, not only later changes', () => {
+    const phases = [{ name: 'Ship', tasks: [{ content: 'write tests', status: 'completed' }, { content: 'deploy', status: 'in_progress' }] }]
+    const todoResult = (p: unknown) => ({ type: 'message', message: { role: 'toolResult', toolName: 'todo', toolCallId: 't', content: [], details: { op: 'done', phases: p } } })
+    const { host } = fakeHost({ history: () => [todoResult([{ name: 'old', tasks: [] }]), { type: 'message', message: { role: 'assistant', content: [] } }, todoResult(phases)] })
+    new RemoteController(host, send).hello('remote_on')
+    expect(events().filter(e => e.kind === 'todos')).toEqual([{ kind: 'todos', phases }])
+  })
+})
+
 describe('turn events', () => {
   test('agent_end produces turn_done with last assistant text, cost and duration', () => {
     let now = 1000
