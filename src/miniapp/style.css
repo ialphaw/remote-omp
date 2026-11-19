@@ -674,6 +674,17 @@ html.typing .top, html.typing .composer { background: rgb(255 255 255 / .94); }
 }
 .jump-end[hidden] { display: none; }
 
+/* Motion: things that appear rise or fade in (transform/opacity only, so the GPU does it); the glass → solid switch
+   while typing cross-fades. Screens, sheets and chat rows animate from app.js (Web Animations, one-shot). */
+@keyframes rise-in { from { opacity: 0; transform: translateY(6px); } }
+@keyframes pop-in { from { opacity: 0; transform: scale(.8); } }
+@keyframes drop-in { from { opacity: 0; transform: translateY(-8px); } }
+.job-strip, .agent-strip, .todo-strip, .chips { animation: rise-in 220ms cubic-bezier(.2, .8, .2, 1); }
+.jump-end { animation: pop-in 180ms cubic-bezier(.2, .8, .2, 1); }
+#toast:not([hidden]) { animation: drop-in 240ms cubic-bezier(.2, .8, .2, 1); }
+.top { transition: background-color 200ms ease; }
+.composer { transition: box-shadow 160ms ease, background-color 200ms ease; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }

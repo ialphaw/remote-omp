@@ -19,7 +19,7 @@ const state = {
   composerDraft: '', askDraftRequestId: null, openTools: new Set(), toolBodies: new Map(),
   toolLoading: new Set(), stickToEnd: false, rev: null, pending: [],
   homeCards: new Map(), chatNodes: new Map(), chatSignatures: new Map(), chatOrder: [],
-  liveSignature: '', requestSignature: null, sheetSignature: null,
+  requestSignature: null, sheetSignature: null,
 }
 const elements = {}
 
@@ -43,6 +43,21 @@ function h(tag, attrs, ...children) {
   for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) el.append(c instanceof Node ? c : document.createTextNode(String(c)))
   return el
 }
+
+/**
+ * Motion. Everything animates only transform and opacity (the GPU moves layers; no layout per frame) and is one-shot
+ * via the Web Animations API, so moving a node in the DOM never replays it. Off when the phone asks for reduced motion.
+ */
+const EASE_OUT = 'cubic-bezier(.2, .8, .2, 1)'
+const EASE_IN = 'cubic-bezier(.4, 0, 1, 1)'
+const canAnimate = node => Boolean(node && typeof node.animate === 'function'
+  && !(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches))
+function animate(node, keyframes, duration, easing = EASE_OUT, fill = 'none') {
+  return canAnimate(node) ? node.animate(keyframes, { duration, easing, fill }) : null
+}
+/** A new chat row, sheet or view rising/sliding into place. */
+const FADE_UP = [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }]
+const FADE_IN = [{ opacity: 0 }, { opacity: 1 }]
 
 const API_TIMEOUT_MS = 15_000
 
@@ -242,8 +257,14 @@ function buildSession() {
     h('div', { class: 'session-name' }, stateDot('idle'),
       h('span', { class: 'title-block' }, h('span', { class: 'title' }, 'Connecting…'), h('span', { class: 'status-line' }))),
     h('button', { class: 'info', onclick: () => setSheet('info'), 'aria-label': 'Session info' }, h('span', { class: 'ring-label' }, 'ⓘ')))
-  // Scrolling the chat never closes the keyboard (only ⌄ does), so you can read back while typing.
-  const scroller = h('main', { class: 'scroller session-scroller', onscroll: () => updateAtEnd() },
+  // Scrolling the chat never closes the keyboard (only ⌄ does), so you can read back while typing. Touching the chat
+  // ends an automatic glide to the latest message: from then on the scroll position is yours.
+  const scroller = h('main', {
+    class: 'scroller session-scroller',
+    onscroll: () => updateAtEnd(),
+    ontouchstart: () => { elements.glideUntil = 0 },
+    onwheel: () => { elements.glideUntil = 0 },
+  },
     h('div', { class: 'error-slot' }),
     h('div', { class: 'stale-slot' }),
     h('div', { class: 'chat' }, h('div', { class: 'msg note chat-empty' }, 'Connecting to this session…')),
@@ -288,7 +309,7 @@ function buildSession() {
   // Only while typing: closes the keyboard. pointerdown + preventDefault so the tap itself does not refocus the box.
   const hideButton = h('button', { class: 'kbd-hide', 'aria-label': 'Hide keyboard', onpointerdown: e => { e.preventDefault(); hideKeyboard() } })
   // Shown when you have scrolled up: back to the latest message. pointerdown + preventDefault keeps the keyboard open.
-  const jumpButton = h('button', { class: 'jump-end', hidden: true, 'aria-label': 'Latest message', onpointerdown: e => { e.preventDefault(); scrollToEnd() } })
+  const jumpButton = h('button', { class: 'jump-end', hidden: true, 'aria-label': 'Latest message', onpointerdown: e => { e.preventDefault(); scrollToEnd(true) } })
   // Shown when the session has an OMP todo list: progress plus the current task; tap for the whole list.
   const todoStrip = h('button', { class: 'todo-strip', hidden: true, onclick: () => setSheet('todos'), 'aria-label': 'Todo list' })
   // Shown while subagents run: how many, and what the newest one is doing; tap for all of them.
@@ -338,11 +359,9 @@ function buildSession() {
   elements.staleSignature = null
   elements.chipsSignature = null
   elements.liveNode = null
-  elements.liveSignature = ''
   state.chatNodes = new Map()
   state.chatSignatures = new Map()
   state.chatOrder = []
-  state.liveSignature = ''
   state.requestSignature = null
   state.staleSignature = null
   patchSession()
@@ -354,18 +373,34 @@ function nearEnd() {
   return scroller.scrollHeight - (scroller.scrollTop + height) < 80
 }
 
-function scrollToEnd() {
-  if (!elements.scroller) return
-  const bottom = elements.scroller.scrollHeight
-  elements.scroller.scrollTop = bottom
-  elements.scroller.scrollTo?.(0, bottom)
+/** True while the chat is gliding (smooth scroll) to the latest message. */
+const gliding = () => Date.now() < (elements.glideUntil || 0)
+
+/**
+ * `smooth`: glide there (new messages, ↓, your own prompt) instead of jumping, the native smooth scroll so the phone
+ * runs it off the main thread. Opening a session or a resize jumps: nothing should move under you there.
+ */
+function scrollToEnd(smooth = false) {
+  const scroller = elements.scroller
+  if (!scroller) return
+  const bottom = scroller.scrollHeight
   state.stickToEnd = false
+  if (smooth && canAnimate(scroller) && scroller.scrollTo) {
+    elements.glideUntil = Date.now() + 900
+    elements.atEnd = true
+    scroller.scrollTo({ top: bottom, behavior: 'smooth' })
+  } else {
+    elements.glideUntil = 0
+    scroller.scrollTop = bottom
+    scroller.scrollTo?.(0, bottom)
+  }
   updateAtEnd()
 }
 
 /**
  * Remembers whether you are at the latest message (resizes keep you there) and shows ↓ when you are not. A scroll
  * caused by the chat changing size (keyboard opening, dock shrinking) is not you scrolling away: it re-pins to the end.
+ * Neither are the frames of a glide to the end.
  */
 function updateAtEnd() {
   const scroller = elements.scroller
@@ -373,9 +408,11 @@ function updateAtEnd() {
   const resized = elements.scrollerHeight !== undefined && scroller.clientHeight !== elements.scrollerHeight
   elements.scrollerHeight = scroller.clientHeight
   if (resized && elements.atEnd) {
+    elements.glideUntil = 0
     scroller.scrollTop = scroller.scrollHeight
     return
   }
+  if (gliding() && !nearEnd()) return
   elements.atEnd = nearEnd()
   if (elements.jumpButton && elements.jumpButton.hidden !== elements.atEnd) elements.jumpButton.hidden = elements.atEnd
 }
@@ -400,7 +437,8 @@ async function deliverPrompt(text) {
   const pending = { text, before: userCount(state.detail, text), node: h('div', { class: 'msg user pending' }, h('div', { class: 'bubble' }, text), status) }
   state.pending.push(pending)
   placePending()
-  scrollToEnd()
+  animate(pending.node, FADE_UP, 240)
+  scrollToEnd(true)
   const ack = await command({ kind: 'prompt', text }, null)
   if (ack?.ok) return dropPending(pending)
   pending.failed = true
@@ -615,9 +653,10 @@ function patchChat(d) {
   const previousOrder = state.chatOrder
   const oldRetained = previousOrder.filter(id => wanted.has(id))
   const nextRetained = ids.filter(id => state.chatNodes.has(id))
-  const removed = previousOrder.some(id => !wanted.has(id))
-  const reordered = oldRetained.some((id, index) => id !== nextRetained[index])
-  const rebuild = removed || reordered
+  // Only a reorder rebuilds the chat. The Mac keeps the newest 500 items, so in a long session every new item drops
+  // the oldest: that is a removal, not a reason to redraw (and flash) the whole conversation.
+  const rebuild = oldRetained.some((id, index) => id !== nextRetained[index])
+  const first = previousOrder.length === 0
   let changed = false
 
   if (rebuild) {
@@ -626,7 +665,6 @@ function patchChat(d) {
     state.chatSignatures.clear()
     state.chatOrder = []
     elements.liveNode = null
-    elements.liveSignature = ''
     if (entries.length) elements.chatEmpty.remove()
     else elements.chat.append(elements.chatEmpty)
     for (const entry of entries) {
@@ -638,6 +676,19 @@ function patchChat(d) {
     }
     changed = true
   } else {
+    const gone = previousOrder.filter(id => !wanted.has(id))
+    if (gone.length) {
+      // Removing rows above you would pull what you are reading upwards: hold it in place.
+      const scroller = elements.scroller
+      const height = scroller.scrollHeight
+      for (const id of gone) {
+        state.chatNodes.get(id)?.remove()
+        state.chatNodes.delete(id)
+        state.chatSignatures.delete(id)
+      }
+      if (!elements.atEnd) scroller.scrollTop -= height - scroller.scrollHeight
+      changed = true
+    }
     if (entries.length && elements.chatEmpty.parentNode === elements.chat) {
       elements.chatEmpty.remove()
       changed = true
@@ -663,12 +714,17 @@ function patchChat(d) {
         elements.chat.insertBefore(next, nextExisting || elements.liveNode || null)
         state.chatNodes.set(entry.id, next)
         state.chatSignatures.set(entry.id, entry.signature)
+        // A new row rises into place. Not your own prompt: its "Sending…" bubble already did, and this replaces it.
+        const yours = entry.item.kind === 'user' && state.pending.some(p => !p.failed && p.text === entry.item.text)
+        if (!first && !yours) animate(next, FADE_UP, 260)
         changed = true
       }
     }
     state.chatOrder = ids
   }
 
+  // The conversation fades in once when it first arrives, instead of popping in after "Connecting…".
+  if (first && entries.length) animate(elements.chat, FADE_IN, 220)
   const live = patchLive(d)
   placePending()
   return live || changed
@@ -676,28 +732,27 @@ function patchChat(d) {
 
 /** The "what is happening now" line under the chat. Returns true when a line appeared or disappeared. */
 function patchLive(d) {
-  // Compaction can run for many minutes: a ticking timer shows it is still alive. The timer only updates text;
-  // the node is rebuilt when the kind of activity changes, so the dots keep animating smoothly.
+  // Compaction can run for many minutes: a ticking timer shows it is still alive. Only the text changes while
+  // something is happening ("Thinking…" → "$ bash"), so the line never flickers and the dots keep their rhythm.
   // (Background jobs have their own strip in the dock, visible during and between turns.)
-  const kind = d.compacting ? 'compacting' : d.status === 'working' ? (d.currentTool ? `$ ${d.currentTool}` : 'Thinking…') : ''
   const liveText = d.compacting
     ? `Compacting context…${d.compactingSince ? ` ${elapsed(Date.now() - d.compactingSince)}` : ''}`
-    : kind
-  if (kind !== state.liveSignature) {
-    state.liveSignature = kind
-    if (elements.liveNode) {
-      elements.liveNode.remove()
-      elements.liveNode = null
-    }
-    if (liveText) {
-      elements.liveNode = h('div', { class: 'msg live' },
-        h('span', { class: 'think-dots', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')),
-        h('span', { class: 'live-text' }, liveText))
-      elements.chat.append(elements.liveNode)
-    }
+    : d.status === 'working' ? (d.currentTool ? `$ ${d.currentTool}` : 'Thinking…') : ''
+  if (!liveText) {
+    if (!elements.liveNode) return false
+    elements.liveNode.remove()
+    elements.liveNode = null
     return true
   }
-  if (elements.liveNode && elements.liveNode.children[1].textContent !== liveText) elements.liveNode.children[1].textContent = liveText
+  if (!elements.liveNode) {
+    elements.liveNode = h('div', { class: 'msg live' },
+      h('span', { class: 'think-dots', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')),
+      h('span', { class: 'live-text' }, liveText))
+    elements.chat.append(elements.liveNode)
+    animate(elements.liveNode, FADE_IN, 200)
+    return true
+  }
+  if (elements.liveNode.children[1].textContent !== liveText) elements.liveNode.children[1].textContent = liveText
   return false
 }
 
@@ -817,7 +872,7 @@ function patchSession() {
   const d = state.detail
   updateError()
   if (!d) return
-  const follow = state.stickToEnd || nearEnd()
+  const follow = state.stickToEnd || gliding() || nearEnd()
   updateHeader(d)
   updateStale(d)
   const chatChanged = patchChat(d)
@@ -825,9 +880,12 @@ function patchSession() {
   patchTodos(d)
   patchAgents(d)
   patchJobs(d)
+  const hadRequests = !elements.requests.hidden
   elements.requests.hidden = (d.approvals || []).length + (d.requests || []).length === 0
+  if (!hadRequests && !elements.requests.hidden && !state.stickToEnd) animate(elements.requests, FADE_UP, 260)
   if (state.sheet) updateSheet()
-  if (follow && (chatChanged || state.stickToEnd)) scrollToEnd()
+  // Opening a session lands on the latest message at once; later changes glide there.
+  if (follow && (chatChanged || state.stickToEnd)) scrollToEnd(!state.stickToEnd)
 }
 
 function compact() {
@@ -838,7 +896,7 @@ function compact() {
 function setSheet(sheet) {
   state.sheet = sheet
   if (!sheet) {
-    elements.sheet?.remove()
+    closeSheetNode(elements.sheet, elements.sheetPanel)
     elements.sheet = null
     elements.sheetPanel = null
     elements.sheetBody = null
@@ -846,6 +904,19 @@ function setSheet(sheet) {
     return
   }
   updateSheet(true)
+}
+
+/** The sheet slides down and the dimmed backdrop fades before the node goes; taps pass through meanwhile. */
+function closeSheetNode(sheet, panel) {
+  if (!sheet) return
+  sheet.style.pointerEvents = 'none'
+  // `forwards`: the sheet stays hidden after the last frame instead of flashing back before it is removed.
+  animate(sheet, [{ opacity: 1 }, { opacity: 0 }], 200, EASE_IN, 'forwards')
+  const slide = animate(panel, [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(40%)' }], 200, EASE_IN, 'forwards')
+  if (!slide) return sheet.remove()
+  slide.finished.then(() => sheet.remove(), () => sheet.remove())
+  // A webview sent to the background can hold `finished` back.
+  setTimeout(() => sheet.remove(), 300)
 }
 
 function ensureModels() {
@@ -879,6 +950,9 @@ function updateSheet(force = false) {
     elements.sheetBody = h('div', { class: 'sheet-body' })
     elements.sheet.append(elements.sheetPanel)
     document.getElementById('app').append(elements.sheet)
+    animate(elements.sheet, FADE_IN, 200)
+    // From 40% down while fading in, not from fully off-screen: browsers skip frames for layers that start off-screen.
+    animate(elements.sheetPanel, [{ opacity: 0, transform: 'translateY(40%)' }, { opacity: 1, transform: 'none' }], 300)
   }
   const head = h('div', { class: 'palette-head' },
     h('strong', {}, { info: 'Session info', todos: 'Todo list', agents: 'Subagents', jobs: 'Background jobs' }[state.sheet] || 'Controls'),
@@ -1141,13 +1215,18 @@ function md(src) {
   return out
 }
 
-function render() {
+/** `direction`: 1 opening a session (the new screen comes from the right), -1 going back (from the left). */
+function render(direction = 0) {
   if (elements.sheet) elements.sheet.remove()
   elements.sheet = null
   elements.sheetPanel = null
   elements.sheetBody = null
   state.sheet = null
   state.view === 'list' ? buildList() : buildSession()
+  if (direction) {
+    const from = [{ opacity: 0, transform: `translateX(${direction * 28}px)` }, { opacity: 1, transform: 'none' }]
+    for (const part of document.getElementById('app').children) animate(part, from, 280)
+  }
   if (tg?.BackButton) {
     if (state.view === 'session') tg.BackButton.show()
     else tg.BackButton.hide()
@@ -1231,8 +1310,7 @@ function open(id) {
   state.chatSignatures = new Map()
   state.chatOrder = []
   state.requestSignature = null
-  state.liveSignature = ''
-  render()
+  render(1)
   return refresh()
 }
 
@@ -1246,7 +1324,7 @@ function back() {
   state.askDraftRequestId = null
   state.pending = []
   state.stickToEnd = false
-  render()
+  render(-1)
   return refresh()
 }
 

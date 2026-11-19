@@ -627,6 +627,45 @@ describe('Mini App polling and composer', () => {
     expect(chat.replaceCount).toBe(replaces)
   })
 
+  test('when the Mac drops the oldest item (500-item cap) the chat keeps its rows instead of redrawing', async () => {
+    const routes: Record<string, unknown> = { '/api/sessions/s1': { ...baseDetail, rev: 1, timeline: [
+      { id: 1, at: 1, kind: 'assistant', text: 'one' },
+      { id: 2, at: 2, kind: 'assistant', text: 'two' },
+    ] } }
+    const h = harness(baseDetail, routes)
+    await h.initialRefresh
+    await h.app.open('s1')
+    const chat = find(h.root, el => el.className === 'chat')!
+    const two = chat.children.find(node => node instanceof FakeElement && node.textContent.includes('two'))
+    const replaces = chat.replaceCount
+    routes['/api/sessions/s1'] = { ...baseDetail, rev: 2, timeline: [
+      { id: 2, at: 2, kind: 'assistant', text: 'two' },
+      { id: 3, at: 3, kind: 'assistant', text: 'three' },
+    ] }
+    await h.app.refresh()
+    const texts = chat.children.map(node => node instanceof FakeElement ? node.textContent : '')
+    expect(chat.replaceCount).toBe(replaces)
+    expect(chat.children[0]).toBe(two)
+    expect(texts.join('|')).toBe('two|three')
+  })
+
+  test('the working line keeps one node while its activity changes, and goes when the turn ends', async () => {
+    const routes: Record<string, unknown> = { '/api/sessions/s1': { ...baseDetail, rev: 1, status: 'working', currentTool: null, timeline: [] } }
+    const h = harness(baseDetail, routes)
+    await h.initialRefresh
+    await h.app.open('s1')
+    const liveLine = () => find(h.root, el => el.className === 'msg live')
+    const thinking = liveLine()
+    expect(thinking?.textContent).toBe('Thinking…')
+    routes['/api/sessions/s1'] = { ...baseDetail, rev: 2, status: 'working', currentTool: 'bash', timeline: [] }
+    await h.app.refresh()
+    expect(liveLine()).toBe(thinking)
+    expect(thinking?.textContent).toBe('$ bash')
+    routes['/api/sessions/s1'] = { ...baseDetail, rev: 3, status: 'idle', currentTool: null, timeline: [] }
+    await h.app.refresh()
+    expect(liveLine()).toBeUndefined()
+  })
+
   test('sets viewport height and disables vertical swipes', async () => {
     const h = harness(baseDetail)
     await h.initialRefresh
