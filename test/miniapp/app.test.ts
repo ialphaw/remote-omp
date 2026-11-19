@@ -368,7 +368,7 @@ describe('Mini App subagents', () => {
     await h.app.open('s1')
     const strip = find(h.root, el => el.className === 'agent-strip')!
     expect(strip.hidden).toBe(false)
-    expect(strip.textContent).toMatch(/^2 subagents running\d+s?Badger: read README\.md$/)
+    expect(strip.textContent).toMatch(/^2 subagentsBadger: read README\.md\d+s$/)
     fire(strip, 'click')
     expect(h.app.state.sheet).toBe('agents')
     expect(all(h.root, el => el.className.startsWith('subagent ')).map(el => el.className)).toEqual(['subagent st-working', 'subagent st-working', 'subagent st-idle'])
@@ -525,7 +525,7 @@ describe('Mini App polling and composer', () => {
     await h.app.open('s1')
     expect(find(h.root, el => el.tagName === 'details')).toBeDefined()
     fire(find(h.root, el => el.className.includes('info'))!, 'click')
-    expect(h.root.textContent).toContain('Tokens: 1234 / 8192')
+    expect(h.root.textContent).toContain('Tokens: 1.2K / 8.2K')
     expect(h.root.textContent).toContain('Ship the UI')
     expect(h.root.textContent).toContain('agent-1')
   })
@@ -593,5 +593,63 @@ describe('Mini App scroll following', () => {
     routes['/api/sessions/s1'] = detail
     await h.app.refresh()
     expect(h.scroller.scrollTop).toBe(h.scroller.scrollHeight)
+  })
+})
+
+describe('Mini App layout details', () => {
+  test('the session header keeps the title on its own line, with model and status under it', async () => {
+    const h = harness({ ...baseDetail, title: 'Atlas Crisis Desk', model: 'anthropic/claude-opus-5-5', status: 'working', runStartedAt: Date.now() - 65_000 })
+    await h.initialRefresh
+    await h.app.open('s1')
+    const name = find(h.root, el => el.className === 'session-name')!
+    expect(find(name, el => el.className === 'title')!.textContent).toBe('Atlas Crisis Desk')
+    expect(find(name, el => el.className === 'status-line')!.textContent).toMatch(/^claude-opus-5-5 · working 1m0[45]s$/)
+  })
+
+  test('an offline session shows no controls it cannot use', async () => {
+    const h = harness({ ...baseDetail, status: 'offline' })
+    await h.initialRefresh
+    await h.app.open('s1')
+    const chips = find(h.root, el => el.className === 'chips')!
+    expect(chips.children.length).toBe(0)
+    expect(chips.hidden).toBe(true)
+  })
+
+  test('markdown rules become dividers and indented lines under a list item keep their line break', async () => {
+    const text = '1. **API side:** https://x.test/pull/1\n   Ticket #2230: https://x.test/issues/2230\n\n---\n\nAfter'
+    const h = harness({ ...baseDetail, timeline: [{ id: 1, at: 1, kind: 'assistant', text }] })
+    await h.initialRefresh
+    await h.app.open('s1')
+    const msg = find(h.root, el => el.className.includes('msg agent'))!
+    const li = find(msg, el => el.tagName === 'li')!
+    expect(li.children.map(c => (c as FakeElement).tagName ?? 'text')).toContain('br')
+    expect(find(msg, el => el.tagName === 'hr')).toBeDefined()
+    expect(msg.textContent).not.toContain('---')
+  })
+
+  test('session cards show summaries without markdown marks, and the count says what is offline', async () => {
+    const sessions = [
+      { sessionId: 's1', title: 'a', status: 'idle', lastActivity: 1, lastSummary: 'Both finished: `first-done` and **second-done**.' },
+      { sessionId: 's2', title: 'b', status: 'offline', lastActivity: 1 },
+    ]
+    const h = harness(baseDetail, { '/api/sessions': { sessions, target: null } })
+    await h.initialRefresh
+    expect(all(h.root, el => el.className === 'sub')[0]!.textContent).toBe('Both finished: first-done and second-done.')
+    expect(find(h.root, el => el.className === 'meta')!.textContent).toBe('1 live · 1 offline')
+  })
+
+  test('session info summarises the todo list instead of repeating it', async () => {
+    const todos = [{ name: 'Ship', tasks: [{ content: 'write tests', status: 'completed' }, { content: 'deploy', status: 'in_progress' }, { content: 'tell the user', status: 'pending' }] }]
+    const h = harness({ ...baseDetail, todos, contextPercent: 53 })
+    await h.initialRefresh
+    await h.app.open('s1')
+    fire(find(h.root, el => el.className.startsWith('info'))!, 'click')
+    const sheet = find(h.root, el => el.className === 'sheet-body')!
+    expect(sheet.textContent).toContain('Todos · 1/3')
+    expect(sheet.textContent).toContain('deploy')
+    expect(sheet.textContent).not.toContain('tell the user')
+    expect(find(sheet, el => el.className === 'meter')!.children[0]).toBeDefined()
+    fire(find(sheet, el => el.textContent === 'Show todo list')!, 'click')
+    expect(h.app.state.sheet).toBe('todos')
   })
 })

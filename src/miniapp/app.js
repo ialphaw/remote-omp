@@ -93,9 +93,10 @@ const elapsed = ms => {
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s`
 }
 const shortModel = m => String(m || '').split('/').pop()
-const meter = pct => {
-  const n = Math.round(Math.min(100, Math.max(0, pct)) / 5)
-  return `${'█'.repeat(n)}${'░'.repeat(20 - n)}`
+/** Token counts as people read them: 525136 → "525K", 1000000 → "1M", 1234 → "1.2K". */
+const fmtTokens = n => {
+  const short = (v, unit) => `${v >= 10 ? Math.round(v) : Number(v.toFixed(1))}${unit}`
+  return n >= 1e6 ? short(n / 1e6, 'M') : n >= 1000 ? short(n / 1000, 'K') : String(n)
 }
 const tilde = p => String(p || '').replace(/^\/Users\/[^/]+/, '~')
 const openPalette = () => setSheet('commands')
@@ -109,11 +110,23 @@ function statusLabel(s) {
   return STATE_TEXT[s.status] || s.status || ''
 }
 
+/** One-line, plain-text version of an agent summary for the session card: markdown marks removed. */
+function plainText(text) {
+  return String(text || '')
+    .replace(/\[([^\]\n]+)\]\([^)\s]+\)/g, '$1')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/\*\*([^*\n]+)\*\*|__([^_\n]+)__/g, '$1$2')
+    .replace(/(^|\s)\*([^*\s][^*\n]*?)\*/g, '$1$2')
+    .replace(/^\s*(#{1,6}|>)\s*/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 function homeSubtitle(s) {
   if (s.needsYou) return `Needs you · ${s.needsYou}`
   if (s.compacting) return 'Compacting context…'
   if (s.currentTool) return `$ ${s.currentTool}`
-  return s.lastSummary || tilde(s.cwd) || s.project || 'No recent activity'
+  return plainText(s.lastSummary) || tilde(s.cwd) || s.project || 'No recent activity'
 }
 
 function sessionOrder(a, b) {
@@ -165,7 +178,8 @@ function buildList() {
 function patchHome() {
   const sessions = [...(state.sessions || [])].sort(sessionOrder)
   const live = sessions.filter(s => s.status !== 'offline').length
-  elements.meta.textContent = `${live} ${live === 1 ? 'session' : 'sessions'}`
+  const offline = sessions.length - live
+  elements.meta.textContent = offline ? `${live} live · ${offline} offline` : `${live} ${live === 1 ? 'session' : 'sessions'}`
   updateError()
   if (sessions.length === 0) {
     if (!elements.homeEmpty) {
@@ -222,8 +236,9 @@ function buildSession() {
   const app = document.getElementById('app')
   const header = h('header', { class: 'top session-top' },
     h('button', { class: 'back', onclick: back, 'aria-label': 'Back to sessions' }, '‹'),
-    h('div', { class: 'session-name' }, stateDot('idle'), h('span', { class: 'title' }, 'Connecting…'), h('span', { class: 'age' })),
-    h('span', { class: 'meta' }),
+    // Two lines so the title keeps the width: the name, then model and status.
+    h('div', { class: 'session-name' }, stateDot('idle'),
+      h('span', { class: 'title-block' }, h('span', { class: 'title' }, 'Connecting…'), h('span', { class: 'status-line' }))),
     h('button', { class: 'info', onclick: () => setSheet('info'), 'aria-label': 'Session info' }, h('span', { class: 'ring-label' }, 'ⓘ')))
   const scroller = h('main', { class: 'scroller session-scroller' },
     h('div', { class: 'error-slot' }),
@@ -264,14 +279,13 @@ function buildSession() {
   elements.back = header.children[0]
   elements.sessionName = header.children[1]
   elements.dot = elements.sessionName.children[0]
-  elements.title = elements.sessionName.children[1]
-  elements.sessionAge = elements.sessionName.children[2]
-  elements.meta = header.children[2]
+  elements.title = elements.sessionName.children[1].children[0]
+  elements.statusLine = elements.sessionName.children[1].children[1]
   elements.todoStrip = todoStrip
   elements.todoSignature = null
   elements.agentStrip = agentStrip
   elements.agentSignature = null
-  elements.info = header.children[3]
+  elements.info = header.children[2]
   elements.scroller = scroller
   elements.error = scroller.children[0]
   elements.stale = scroller.children[1]
@@ -339,12 +353,8 @@ function confirmAction(message) {
   return Promise.resolve(confirm(message))
 }
 
-function sessionAge(d) {
-  if (d.status === 'working') return d.runStartedAt ? elapsed(Date.now() - d.runStartedAt) : 'working'
-  if (d.status === 'waiting') return 'needs you'
-  if (d.status === 'offline') return 'offline'
-  return d.lastActivity ? `${ago(d.lastActivity)} ago` : ''
-}
+/** Status under the session title: "working 1m05s", "needs you", "idle 2m", "offline". */
+const headerStatus = d => d.status === 'waiting' ? 'needs you' : statusLabel({ ...d, needsYou: null })
 
 function updateHeader(d) {
   if (!d) return
@@ -352,9 +362,8 @@ function updateHeader(d) {
   const status = d.status || 'idle'
   const dotClass = `dot st-${status}`
   if (elements.dot.className !== dotClass) elements.dot.className = dotClass
-  const age = sessionAge(d)
-  const meta = shortModel(d.model)
-  if (elements.meta.textContent !== meta) elements.meta.textContent = meta
+  const line = [shortModel(d.model), headerStatus(d)].filter(Boolean).join(' · ')
+  if (elements.statusLine.textContent !== line) elements.statusLine.textContent = line
   // The info button doubles as a context ring: how full the model's context window is.
   const pct = d.contextPercent == null ? null : Math.max(0, Math.min(100, Math.round(d.contextPercent)))
   const ringLabel = pct == null ? 'ⓘ' : `${pct}%`
@@ -375,11 +384,13 @@ function updateHeader(d) {
     const chips = []
     // "waiting" means the turn is paused on a question or approval; it can still be stopped.
     if (status === 'working' || status === 'waiting') chips.push(h('button', { class: 'chip stop', 'data-k': 'stop', onclick: () => command({ kind: 'abort' }, 'Stopped') }, 'Stop'))
-    chips.push(
+    // An offline session cannot take commands, so it gets no controls.
+    if (!offline) chips.push(
       h('button', { class: 'chip', 'data-k': 'model', onclick: openPalette }, 'Model'),
       h('button', { class: 'chip', 'data-k': 'compact', onclick: compact }, 'Compact'),
       h('button', { class: 'chip', 'data-k': 'mode', onclick: openPalette }, 'Mode'))
     elements.chips.replaceChildren(...chips)
+    elements.chips.hidden = chips.length === 0
   }
 }
 
@@ -778,25 +789,24 @@ function infoContent(d) {
   const kv = (key, value) => h('div', { class: 'kv' }, h('span', { class: 'k' }, `${key}: `), h('span', {}, value))
   const tasks = (d.todos || []).flatMap(p => p.tasks || [])
   const done = tasks.filter(t => t.status === 'completed').length
+  const current = tasks.find(t => t.status === 'in_progress')
   const nodes = [
     h('section', { class: 'info-section' },
       h('h3', {}, 'Session'),
       kv('Model', d.model), kv('Thinking', d.thinking), kv('Modes', d.modes),
       kv('Cost', fmtCost(d.costUsd)),
-      d.tokens == null ? null : kv('Tokens', `${d.tokens}${d.contextWindow == null ? '' : ` / ${d.contextWindow}`}`),
+      d.tokens == null ? null : kv('Tokens', `${fmtTokens(d.tokens)}${d.contextWindow == null ? '' : ` / ${fmtTokens(d.contextWindow)}`}`),
       kv('Folder', tilde(d.cwd)),
       d.contextPercent == null ? null : h('div', { class: 'context' },
         h('h3', {}, `Context ${Math.round(d.contextPercent)}%`),
-        h('div', { class: 'meter' }, meter(d.contextPercent)))),
+        h('div', { class: `meter${d.contextPercent >= 80 ? ' full' : ''}`, 'aria-hidden': 'true' },
+          h('i', { style: `width: ${Math.max(0, Math.min(100, d.contextPercent))}%` })))),
+    // The full list lives in the Todo list sheet; here only progress and the current task.
     h('section', { class: 'info-section' },
       h('h3', {}, tasks.length ? `Todos · ${done}/${tasks.length}` : 'Todos'),
       tasks.length ? null : h('p', { class: 'muted' }, 'No todo list'),
-      ...tasks.map(t => {
-        const kind = t.status === 'completed' ? 'done' : t.status === 'in_progress' ? 'doing' : ''
-        return h('div', { class: `todo ${kind}` },
-          h('span', {}, kind === 'done' ? '✓' : kind === 'doing' ? '●' : '○'),
-          h('span', {}, t.content))
-      })),
+      current ? h('div', { class: 'todo doing' }, h('span', {}, '●'), h('span', {}, current.content)) : null,
+      tasks.length ? h('button', { class: 'action', onclick: () => setSheet('todos') }, 'Show todo list') : null),
     h('section', { class: 'info-section' },
       h('h3', {}, `Subagents · ${(d.subagents || []).length}`),
       (d.subagents || []).length === 0
@@ -829,8 +839,8 @@ function agentsContent(d) {
         h('span', { class: 'dot', 'aria-hidden': 'true' }),
         h('span', { class: 'subagent-name' }, h('b', {}, s.id), s.name && s.name !== s.id ? h('span', { class: 'muted' }, ` · ${s.name}`) : null),
         h('span', { class: 'muted' }, time)),
-      h('span', { class: 'subagent-activity' }, s.activity ? `$ ${s.activity}` : shortModel(s.model)),
-      open ? h('div', { class: 'subagent-log md' }, ...(s.timeline?.length ? s.timeline.flatMap(t => md(typeof t === 'string' ? t : t.text || '')) : ['No replies yet'])) : null)
+      h('span', { class: 'subagent-activity' }, s.activity ? `$ ${s.activity}` : `model ${shortModel(s.model)}`),
+      open ? h('div', { class: 'subagent-log md' }, ...(s.timeline?.length ? s.timeline.flatMap(t => md(typeof t === 'string' ? t : t.text || '')) : [s.status === 'running' ? 'No replies yet' : 'No reply recorded'])) : null)
   })
 }
 
@@ -843,20 +853,21 @@ function patchAgents(d) {
     return
   }
   const first = running[0]
-  const head = `${running.length} ${running.length === 1 ? 'subagent' : 'subagents'} running`
+  const head = `${running.length} ${running.length === 1 ? 'subagent' : 'subagents'}`
   const now = `${first.id}: ${first.activity || 'starting…'}`
   const signature = JSON.stringify([running.length, now])
+  // One line: dots, count, what the newest is doing, elapsed time. The dock stays short on small phones.
   if (signature !== elements.agentSignature) {
     elements.agentSignature = signature
+    elements.agentTime = h('span', { class: 'agent-time muted' })
     elements.agentStrip.replaceChildren(
-      h('span', { class: 'agent-strip-head' },
-        h('span', { class: 'agent-dots', 'aria-hidden': 'true' }, ...running.slice(0, 5).map(() => h('i'))),
-        h('b', {}, head),
-        h('span', { class: 'agent-time muted' })),
-      h('span', { class: 'agent-strip-now' }, now))
+      h('span', { class: 'agent-dots', 'aria-hidden': 'true' }, ...running.slice(0, 5).map(() => h('i'))),
+      h('b', {}, head),
+      h('span', { class: 'agent-strip-now' }, now),
+      elements.agentTime)
   }
   // The elapsed time ticks on every poll without rebuilding the strip.
-  elements.agentStrip.children[0].children[2].textContent = elapsed(Date.now() - first.startedAt)
+  elements.agentTime.textContent = elapsed(Date.now() - first.startedAt)
 }
 
 function commandContent(d) {
@@ -919,7 +930,10 @@ const MD_HEAD = /^(#{1,6})\s+(.*)$/
 const MD_QUOTE = /^\s*>/
 const MD_ROW = /^\s*\|.*\|\s*$/
 const MD_RULE = /^\s*\|?\s*:?-{2,}/
+const MD_HR = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/
 const cells = row => row.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim())
+/** Inline markdown for several source lines, keeping each line break. */
+const inlineLines = rows => rows.flatMap((row, index) => index ? [h('br', {}), ...mdInline(row)] : mdInline(row))
 
 function md(src) {
   const lines = String(src || '').replace(/\r\n?/g, '\n').split('\n')
@@ -939,6 +953,7 @@ function md(src) {
     }
     const head = line.match(MD_HEAD)
     if (head) { out.push(h('p', { class: 'md-h' }, ...mdInline(head[2]))); i++; continue }
+    if (MD_HR.test(line)) { out.push(h('hr', { class: 'md-hr' })); i++; continue }
     if (MD_QUOTE.test(line)) {
       const body = []
       while (i < lines.length && MD_QUOTE.test(lines[i])) body.push(lines[i++].replace(/^\s*>\s?/, ''))
@@ -960,20 +975,19 @@ function md(src) {
       const items = []
       while (i < lines.length && MD_ITEM.test(lines[i])) {
         const match = lines[i].match(MD_ITEM)
-        let text = match[3]
+        const rows = [match[3]]
         i++
-        while (i < lines.length && lines[i].trim() && !MD_ITEM.test(lines[i]) && /^\s{2,}/.test(lines[i])) text += ` ${lines[i++].trim()}`
-        items.push(h('li', { class: match[1].length >= 2 ? 'nested' : null }, ...mdInline(text)))
+        // An indented line under an item continues it on its own line ("Ticket #2230: …" under a PR link).
+        while (i < lines.length && lines[i].trim() && !MD_ITEM.test(lines[i]) && /^\s{2,}/.test(lines[i])) rows.push(lines[i++].trim())
+        items.push(h('li', { class: match[1].length >= 2 ? 'nested' : null }, ...inlineLines(rows)))
       }
       out.push(h(ordered ? 'ol' : 'ul', {}, ...items))
       continue
     }
     const body = []
-    while (i < lines.length && lines[i].trim() && !MD_FENCE.test(lines[i]) && !MD_HEAD.test(lines[i]) && !MD_QUOTE.test(lines[i]) && !MD_ITEM.test(lines[i])) body.push(lines[i++])
+    while (i < lines.length && lines[i].trim() && !MD_FENCE.test(lines[i]) && !MD_HEAD.test(lines[i]) && !MD_QUOTE.test(lines[i]) && !MD_ITEM.test(lines[i]) && !MD_HR.test(lines[i])) body.push(lines[i++])
     if (body.length === 0) body.push(lines[i++])
-    const parts = []
-    body.forEach((line, index) => { if (index) parts.push(h('br', {})); parts.push(...mdInline(line)) })
-    out.push(h('p', {}, ...parts))
+    out.push(h('p', {}, ...inlineLines(body)))
   }
   return out
 }

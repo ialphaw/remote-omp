@@ -65,9 +65,10 @@ button { cursor: pointer; }
 }
 .back { font-size: 27px; line-height: 1; }
 .session-name { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
-.session-name .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; font-weight: 650; }
-.session-name .age { flex: none; color: var(--muted); font-size: 11px; }
-.info { font-size: 17px; }
+.title-block { display: grid; flex: 1; min-width: 0; line-height: 1.25; }
+.session-name .title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; font-weight: 650; }
+.session-name .status-line { min-width: 0; overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.info { width: 38px; height: 38px; font-size: 17px; }
 .dot { display: inline-block; flex: none; width: 9px; height: 9px; border-radius: 50%; background: #9aabbd; }
 .st-working .dot, .dot.st-working { background: var(--accent); }
 .st-waiting .dot, .dot.st-waiting { background: var(--amber); }
@@ -83,7 +84,8 @@ button { cursor: pointer; }
   scrollbar-width: thin;
   scrollbar-color: #bfd4e9 transparent;
 }
-.home-scroller { padding: 10px var(--pad) 20px; }
+/* One 10px gutter everywhere, the same as the header's inset, so all edges line up. */
+.home-scroller { padding: 10px 10px 20px; }
 .session-list { display: grid; gap: 10px; }
 .sess-card {
   display: block;
@@ -108,7 +110,7 @@ button { cursor: pointer; }
 .accent { color: var(--accent); font-weight: 650; }
 .muted { color: var(--muted); }
 
-.session-scroller { padding: 12px var(--pad) 16px; }
+.session-scroller { padding: 12px 10px 16px; }
 .chat { display: flex; flex-direction: column; gap: 12px; }
 .msg { min-width: 0; overflow-wrap: anywhere; }
 .msg.user { display: flex; justify-content: flex-end; }
@@ -124,21 +126,27 @@ button { cursor: pointer; }
 .msg.agent .md { white-space: normal; }
 .msg.note { color: var(--muted); font-size: 12.5px; }
 .msg.error, .error-banner { color: var(--red); }
+.msg.note.error { padding: 7px 11px; border-left: 3px solid var(--red); border-radius: 10px; background: rgb(253 240 238 / .85); }
 .msg.tool {
-  padding: 7px 10px;
+  padding: 0;
   border-radius: 10px;
   background: var(--tool);
   color: var(--tool-ink);
   font: 12px/1.5 ui-monospace, "SF Mono", Menlo, monospace;
 }
+/* The whole row is the tap target (≥36px), not just the text line. */
 .tool-details > summary {
   display: flex;
   min-width: 0;
-  align-items: baseline;
+  min-height: 36px;
+  align-items: center;
   gap: 8px;
+  padding: 7px 10px;
   cursor: pointer;
   list-style: none;
 }
+.tool-details[open] { padding: 0 10px 9px; }
+.tool-details[open] > summary { margin: 0 -10px; }
 .tool-details > summary::-webkit-details-marker { display: none; }
 .tool-details > summary::before { flex: none; content: "▸"; color: var(--accent); }
 .tool-details[open] > summary::before { content: "▾"; }
@@ -256,12 +264,13 @@ button { cursor: pointer; }
   border-top: 1px solid var(--line);
   background: #eaf3fc;
 }
-.chips { display: flex; gap: 7px; padding: 3px var(--pad) 8px; overflow-x: auto; scrollbar-width: none; }
+.chips { display: flex; gap: 7px; padding: 2px 10px 7px; overflow-x: auto; scrollbar-width: none; }
+.chips[hidden] { display: none; }
 .chips::-webkit-scrollbar { display: none; }
 .chip {
   flex: none;
-  min-height: 29px;
-  padding: 4px 10px;
+  min-height: 34px;
+  padding: 5px 13px;
   border: 1px solid #cfe0f2;
   border-radius: 14px;
   background: var(--surface);
@@ -337,7 +346,9 @@ button { cursor: pointer; }
 .sheet-body .info-section > h3:first-child { margin-top: 11px; }
 .kv { display: grid; grid-template-columns: minmax(92px, 11ch) minmax(0, 1fr); gap: 8px; padding: 3px 0; overflow-wrap: anywhere; }
 .kv .k { color: var(--muted); }
-.meter { overflow-wrap: anywhere; color: var(--accent); letter-spacing: -1px; }
+.meter { overflow: hidden; height: 8px; border-radius: 4px; background: #dbe6f2; }
+.meter i { display: block; height: 100%; border-radius: 4px; background: var(--accent); }
+.meter.full i { background: var(--amber); }
 .context { margin-top: 8px; }
 .context h3 { margin: 8px 0; }
 .todo { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 6px; padding: 3px 0; }
@@ -369,6 +380,11 @@ button { cursor: pointer; }
   .home-scroller { padding-top: 14px; }
   .session-scroller { padding-top: 16px; }
   .dock { padding-top: 7px; }
+}
+/* Wide windows (Telegram Desktop, fullscreen): keep lines readable instead of running edge to edge. */
+@media (min-width: 900px) {
+  #app { max-width: 820px; margin: 0 auto; }
+  .sheet-panel { max-width: 820px; margin: 0 auto; }
 }
 
 /* ── Glass & waves theme ─────────────────────────────────────────────
@@ -428,12 +444,12 @@ html, body { background: #e6f0fc; }
 .info.ring .ring-label {
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   border-radius: 50%;
   background: #f3f8fe;
   color: #2f6fb0;
-  font-size: 9.5px;
+  font-size: 10.5px;
   font-weight: 700;
 }
 
@@ -482,8 +498,7 @@ html, body { background: #e6f0fc; }
 .composer:focus-within { box-shadow: 0 0 0 2px rgb(59 130 196 / .45), 0 8px 26px rgb(59 130 196 / .26); }
 .sheet-panel { background: rgb(255 255 255 / .82); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); }
 #toast { background: rgb(255 255 255 / .9); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
-/* On narrow phones the session title wins; the model name shrinks first. */
-.session-top .meta { flex: 0 1 auto; min-width: 0; max-width: 34%; overflow: hidden; text-overflow: ellipsis; }
+.md-hr { height: 0; margin: 14px 0; border: 0; border-top: 1px solid var(--line); }
 
 /* Compaction status: a centred pill that turns from "started" into done (green) or failed (red). */
 .msg.badge-line { display: flex; justify-content: center; }
@@ -513,7 +528,7 @@ html, body { background: #e6f0fc; }
   display: block;
   width: calc(100% - 20px);
   margin: 0 10px 7px;
-  padding: 7px 11px 8px;
+  padding: 6px 11px 7px;
   border: 1px solid rgb(255 255 255 / .9);
   border-radius: 14px;
   background: rgb(255 255 255 / .7);
@@ -525,7 +540,7 @@ html, body { background: #e6f0fc; }
 .todo-strip-head { display: flex; gap: 8px; align-items: baseline; min-width: 0; font-size: 12.5px; }
 .todo-strip-head b { flex: none; color: #2f6fb0; font-weight: 650; }
 .todo-strip-now { min-width: 0; overflow: hidden; color: var(--ink); text-overflow: ellipsis; white-space: nowrap; }
-.todo-bar { display: flex; gap: 3px; margin-top: 6px; }
+.todo-bar { display: flex; gap: 3px; margin-top: 5px; }
 .todo-bar i { flex: 1; height: 4px; border-radius: 2px; background: #dbe6f2; }
 .todo-bar i.done { background: var(--green); }
 .todo-bar i.doing { background: var(--accent); }
@@ -533,22 +548,25 @@ html, body { background: #e6f0fc; }
 
 /* Subagents: a strip above the todo strip while any run, a pill on the session card, and the Subagents sheet. */
 .agent-strip {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   width: calc(100% - 20px);
+  min-height: 34px;
   margin: 0 10px 7px;
-  padding: 7px 11px 8px;
+  padding: 6px 11px;
   border: 1px solid #d9cff8;
   border-radius: 14px;
   background: rgb(245 241 255 / .78);
   -webkit-backdrop-filter: blur(10px);
   backdrop-filter: blur(10px);
+  font-size: 12.5px;
   text-align: left;
 }
 .agent-strip[hidden] { display: none; }
-.agent-strip-head { display: flex; gap: 8px; align-items: center; font-size: 12.5px; }
-.agent-strip-head b { color: #5b45a8; font-weight: 650; }
-.agent-strip-head .agent-time { margin-left: auto; font-size: 11.5px; }
-.agent-strip-now { display: block; margin-top: 3px; overflow: hidden; color: #4b4470; font: 11.5px/1.4 ui-monospace, "SF Mono", Menlo, monospace; text-overflow: ellipsis; white-space: nowrap; }
+.agent-strip b { flex: none; color: #5b45a8; font-weight: 650; }
+.agent-strip .agent-time { flex: none; font-size: 11.5px; }
+.agent-strip-now { flex: 1; min-width: 0; overflow: hidden; color: #4b4470; font: 11.5px/1.4 ui-monospace, "SF Mono", Menlo, monospace; text-overflow: ellipsis; white-space: nowrap; }
 .agent-dots { display: inline-flex; gap: 3px; }
 .agent-dots i, .agents-pill i { width: 7px; height: 7px; border-radius: 50%; background: #8a6de0; animation: pulse 1.4s ease-in-out infinite; }
 .agent-dots i:nth-child(2) { animation-delay: .2s; }
