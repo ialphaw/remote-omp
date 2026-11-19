@@ -23,9 +23,11 @@ const state = {
 }
 const elements = {}
 
+/** The keyboard opening/closing resizes the app: the message box and the chat glide to their new place. */
 function setVh() {
-  const height = window.visualViewport?.height ?? tg?.viewportHeight ?? window.innerHeight
-  document.documentElement.style.setProperty('--vh', `${height}px`)
+  const height = `${window.visualViewport?.height ?? tg?.viewportHeight ?? window.innerHeight}px`
+  if (document.documentElement.style.getPropertyValue?.('--vh') === height) return
+  glide(() => document.documentElement.style.setProperty('--vh', height))
 }
 setVh()
 window.visualViewport?.addEventListener('resize', setVh)
@@ -296,12 +298,10 @@ function buildSession() {
    * Typing mode. Besides the smaller dock, `html.typing` switches off backdrop blur and the wave animation: re-blurring
    * every frame while the keyboard slides is what made it feel slow on iPhone.
    */
-  const setTyping = on => {
-    const atEnd = elements.atEnd
+  const setTyping = on => glide(() => {
     dock.className = on ? 'dock typing' : 'dock'
     document.documentElement.className = on ? 'typing' : ''
-    if (atEnd) scrollToEnd()
-  }
+  }, input)
   /** Closes the on-screen keyboard (blurs the message box) if it is open. */
   const hideKeyboard = () => { if (document.activeElement === input) input.blur() }
   const sendButton = h('button', { class: 'send', 'aria-label': 'Send', onclick: () => sendPrompt() }, '↑')
@@ -412,9 +412,53 @@ function updateAtEnd() {
     scroller.scrollTop = scroller.scrollHeight
     return
   }
-  if (gliding() && !nearEnd()) return
+  // A glide moves the chat with transforms, which also stretch its scrollable area: judge where you are once it ends.
+  if (glides.length || gliding() && !nearEnd()) return
   elements.atEnd = nearEnd()
   if (elements.jumpButton && elements.jumpButton.hidden !== elements.atEnd) elements.jumpButton.hidden = elements.atEnd
+}
+
+let glides = []
+/**
+ * Runs a change that moves the message box and the end of the chat (keyboard opening/closing, typing mode), then
+ * slides both from where they were on screen to where they are now, like a native chat riding on the keyboard.
+ * Measured on screen, so a change during a running glide continues from the current frame instead of snapping.
+ * Small steps (a webview resizing gradually with the keyboard) need no help and apply as they come.
+ * `input`: the message box also slides sideways as ⌄ appears or goes.
+ */
+function glide(change, input) {
+  const dock = elements.view === 'session' ? elements.dock : null
+  if (!dock || !canAnimate(dock) || !dock.getBoundingClientRect) {
+    change()
+    updateAtEnd()
+    return
+  }
+  const composer = dock.lastElementChild
+  const pinned = elements.atEnd
+  const before = { dock: composer.getBoundingClientRect().top, chat: elements.chat.getBoundingClientRect().bottom, input: input?.getBoundingClientRect().left }
+  const running = glides.length > 0
+  for (const a of glides) a.cancel()
+  glides = []
+  change()
+  updateAtEnd()
+  const dDock = before.dock - composer.getBoundingClientRect().top
+  const dChat = pinned ? before.chat - elements.chat.getBoundingClientRect().bottom : 0
+  const dInput = input ? before.input - input.getBoundingClientRect().left : 0
+  const slide = (node, x, y) => {
+    if (Math.abs(x) < 1 && Math.abs(y) < 1) return
+    if (!running && Math.abs(x) < 1 && Math.abs(y) < 40) return
+    const a = animate(node, [{ transform: `translate(${x}px, ${y}px)` }, { transform: 'none' }], 260)
+    if (a) glides.push(a)
+  }
+  slide(dock, 0, dDock)
+  for (const part of elements.scroller.children) slide(part, 0, dChat)
+  if (input) slide(input, dInput, 0)
+  const mine = glides
+  Promise.all(mine.map(a => a.finished)).then(() => {
+    if (glides !== mine) return
+    glides = []
+    updateAtEnd()
+  }, () => {})
 }
 
 function sendPrompt() {

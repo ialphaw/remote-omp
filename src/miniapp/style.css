@@ -680,7 +680,7 @@ html.typing .top, html.typing .composer { background: rgb(255 255 255 / .94); }
 @keyframes pop-in { from { opacity: 0; transform: scale(.8); } }
 @keyframes drop-in { from { opacity: 0; transform: translateY(-8px); } }
 .job-strip, .agent-strip, .todo-strip, .chips { animation: rise-in 220ms cubic-bezier(.2, .8, .2, 1); }
-.jump-end { animation: pop-in 180ms cubic-bezier(.2, .8, .2, 1); }
+.jump-end, .dock.typing .kbd-hide { animation: pop-in 180ms cubic-bezier(.2, .8, .2, 1); }
 #toast:not([hidden]) { animation: drop-in 240ms cubic-bezier(.2, .8, .2, 1); }
 .top { transition: background-color 200ms ease; }
 .composer { transition: box-shadow 160ms ease, background-color 200ms ease; }
