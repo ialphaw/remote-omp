@@ -109,6 +109,28 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     expect(fx.commands).toEqual([['s2', { kind: 'prompt', text: 'dictated from the phone' }]])
   })
 
+  test('a long dictation opens the box to show its lines, like typed text', async () => {
+    const long = 'One of my friends just recommended something on Apify. I will look at it tomorrow, so please write down what it does, what it costs, and whether it fits the job search bot.'
+    fx.speech.text = long
+    try {
+      await phone.openSession('Docs Site')
+      await phone.tap('.composer .send')
+      await phone.page.waitForSelector('.composer.recording')
+      await phone.page.waitForTimeout(400)
+      await phone.tap('.composer .send')
+      await phone.page.waitForFunction(t => document.querySelector('textarea')!.value === t, long)
+      const box = await phone.page.evaluate(() => {
+        const t = document.querySelector('textarea')!
+        return { height: t.getBoundingClientRect().height, needed: t.scrollHeight }
+      })
+      // Several lines tall, and either all of it shows or it is at the 120px cap and scrolls.
+      expect(box.height).toBeGreaterThan(60)
+      expect(box.needed - box.height <= 1 || box.height === 120).toBe(true)
+    } finally {
+      fx.speech.text = 'dictated from the phone'
+    }
+  })
+
   test('the session info sheet opens and closes', async () => {
     await phone.openSession('Atlas Desk')
     await phone.tap('button.info')

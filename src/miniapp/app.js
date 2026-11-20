@@ -298,8 +298,7 @@ function buildSession() {
     rows: 1, 'aria-label': 'Prompt', placeholder: 'Message…',
     oninput: e => {
       state.composerDraft = e.target.value
-      e.target.style.height = 'auto'
-      e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`
+      fitInput()
       syncSendButton()
     },
     // While typing, the dock shrinks to the message box: strips and chips hide so the chat keeps the space above
@@ -389,6 +388,8 @@ function buildSession() {
   elements.failedRecording = null
   elements.offline = false
   syncSendButton()
+  // A draft kept from before (reopening the session) gets its full height too.
+  fitInput()
   elements.errorSignature = ''
   elements.staleNode = null
   elements.staleSignature = null
@@ -706,15 +707,25 @@ async function transcribe(audio) {
     const before = elements.input.value.replace(/\s+$/, '')
     elements.input.value = before ? `${before} ${r.text}` : r.text
     state.composerDraft = elements.input.value
-    elements.input.style.height = 'auto'
-    elements.input.style.height = `${Math.min(elements.input.scrollHeight || 32, 120)}px`
   } catch (e) {
     if (!here()) return
     elements.failedRecording = audio
     toast(`✗ ${e.message} · tap ↻ to try again`)
   } finally {
-    if (here()) setComposerState('')
+    if (here()) {
+      setComposerState('')
+      // Only now: while transcribing the box is hidden and measures 0 high, which left long text in one line.
+      fitInput()
+    }
   }
+}
+
+/** The message box grows with its text, up to 120px, then scrolls. */
+function fitInput() {
+  const input = elements.input
+  if (!input) return
+  input.style.height = 'auto'
+  input.style.height = `${Math.min(input.scrollHeight || 32, 120)}px`
 }
 
 function confirmAction(message) {

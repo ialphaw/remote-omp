@@ -18,10 +18,12 @@ export function startFixture() {
   const registry = new SessionRegistry()
   const commands: [string, Command][] = []
   const transcribed: { bytes: number; type: string }[] = []
+  /** What the fake Mac hears in the next recording. */
+  const speech = { text: 'dictated from the phone' }
   const transcriber: Transcriber = {
     async transcribe(audio, mime) {
       transcribed.push({ bytes: audio.byteLength, type: mime })
-      return { text: 'dictated from the phone' }
+      return { text: speech.text }
     },
   }
   const handler = createHandler({
@@ -74,6 +76,7 @@ export function startFixture() {
     registry,
     commands,
     transcribed,
+    speech,
     addSession,
     stop: () => server.stop(true),
   }
