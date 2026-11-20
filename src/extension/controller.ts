@@ -253,7 +253,9 @@ export class RemoteController {
   syncJobs(): void {
     const all = this.host.jobs()
     if (!all) return
-    this.endVanishedSubagents(all.filter(j => j.type === 'task'))
+    const tasks = all.filter(j => j.type === 'task')
+    this.adoptRunningSubagents(tasks)
+    this.endVanishedSubagents(tasks)
     const jobs = all.filter(j => j.type !== 'task')
     const byId = new Map(jobs.map(j => [j.id, j]))
     const info = (j: JobSnapshot): JobInfo => ({
@@ -273,6 +275,23 @@ export class RemoteController {
     if (signature === this.jobsSignature && finished.length === 0) return
     this.jobsSignature = signature
     this.event({ kind: 'jobs', running, finished })
+  }
+
+  /**
+   * Subagents started before /remote on (or before OMP reloaded the extension) sent no `agent_start` here; their
+   * running `task` jobs still name them, so the phone sees them too. Their model and activity fill in at their next tool call.
+   */
+  private adoptRunningSubagents(tasks: JobSnapshot[]): void {
+    for (const t of tasks) {
+      const id = t.agentId ?? t.id
+      if (t.status !== 'running' || t.owner !== MAIN_AGENT || this.subagents.has(id)) continue
+      const info: SubagentInfo = {
+        id, name: 'task', parentId: MAIN_AGENT, model: '', status: 'running', activity: '',
+        intent: t.intent ?? '', startedAt: t.startedAt, endedAt: null,
+      }
+      this.subagents.set(id, info)
+      this.event({ kind: 'subagent', agent: { ...info } })
+    }
   }
 
   private endVanishedSubagents(tasks: JobSnapshot[]): void {
@@ -538,9 +557,10 @@ export class RemoteController {
     this.event({ kind: 'subagent', agent: { ...info } })
   }
 
-  onSubagentTool(id: string, toolName: string, input: unknown, intent?: string): void {
+  onSubagentTool(id: string, toolName: string, input: unknown, intent?: string, model?: string): void {
     const s = this.subagents.get(id)
     if (!s) return
+    if (!s.model && model) s.model = model
     s.activity = `${toolName} ${summarizeToolArgs(input)}`.trim()
     // A call without an intent keeps the last one, as the TUI does.
     if (intent?.trim()) s.intent = intent.trim()

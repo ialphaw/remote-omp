@@ -375,4 +375,18 @@ describe('background jobs', () => {
     c.syncJobs()
     expect(sent.filter(m => m.type === 'event' && m.event.kind === 'subagent').length).toBe(2)
   })
+
+  test('subagents already running when remote turns on show up from their jobs, then fill in at their next tool call', () => {
+    const task = { id: 'Scout', type: 'task', label: 'Scout', intent: 'Scan job boards', owner: 'Main', startedAt: 500, status: 'running' as const, agentId: 'Scout' }
+    const { host } = fakeHost({ jobs: () => [task, { ...task, id: 'Old', agentId: 'Old', status: 'completed' as const }] })
+    const c = new RemoteController(host, send, () => 1_000)
+    c.syncJobs()
+    c.syncJobs()
+    c.onSubagentTool('Scout', 'bash', { command: 'ls' }, undefined, 'anthropic/claude-sonnet')
+    const agents = sent.flatMap(m => m.type === 'event' && m.event.kind === 'subagent' ? [m.event.agent] : [])
+    expect(agents.map(a => [a.id, a.status, a.intent, a.model, a.activity, a.startedAt])).toEqual([
+      ['Scout', 'running', 'Scan job boards', '', '', 500],
+      ['Scout', 'running', 'Scan job boards', 'anthropic/claude-sonnet', 'bash ls', 500],
+    ])
+  })
 })

@@ -250,7 +250,7 @@ export default function remoteOmp(pi: PiLike) {
   pi.on('tool_execution_start', (e, c) => {
     main(c)?.onToolStart(String(e?.toolCallId ?? ''), String(e?.toolName ?? ''), e?.args)
     const s = sub(c)
-    s?.ctl?.onSubagentTool(s.id, String(e?.toolName ?? ''), e?.args, typeof e?.intent === 'string' ? e.intent : undefined)
+    s?.ctl?.onSubagentTool(s.id, String(e?.toolName ?? ''), e?.args, typeof e?.intent === 'string' ? e.intent : undefined, modelId(c?.model))
   })
   // Spike-verified: `result` is `{ content: [{ type: 'text', text }], details }`; a `todo` call's details carry the whole list.
   pi.on('tool_execution_end', (e, c) => {

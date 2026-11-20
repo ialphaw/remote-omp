@@ -1314,7 +1314,7 @@ function agentsContent(d) {
         h('span', { class: 'muted' }, time)),
       // Like the TUI: the name, then what it is doing in words; the command it runs underneath.
       s.intent ? h('span', { class: 'subagent-intent' }, s.intent) : null,
-      h('span', { class: 'subagent-activity' }, s.activity ? `$ ${s.activity}` : `model ${shortModel(s.model)}`),
+      h('span', { class: 'subagent-activity' }, s.activity ? `$ ${s.activity}` : s.model ? `model ${shortModel(s.model)}` : 'working…'),
       open ? h('div', { class: 'subagent-log md' }, ...(s.timeline?.length ? s.timeline.flatMap(t => md(typeof t === 'string' ? t : t.text || '')) : [s.status === 'running' ? 'No replies yet' : 'No reply recorded'])) : null)
   })
 }
