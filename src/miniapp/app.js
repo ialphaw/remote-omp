@@ -47,6 +47,24 @@ function h(tag, attrs, ...children) {
 }
 
 /**
+ * A button that works while you type. iOS drops a tap's click when the page visibly changes during the tap, and a tap
+ * outside the message box blurs it, which ends typing mode (strips and chips come back): the keyboard closed and the
+ * message was not sent. So pointerdown keeps the focus where it is (keyboard stays open, nothing changes) and the
+ * action runs on pointerup; click only serves keyboard and assistive activation (no pointer, `detail` 0).
+ */
+function tapButton(attrs, action, ...children) {
+  let pressed = false
+  return h('button', {
+    ...attrs,
+    onpointerdown: e => { e.preventDefault(); pressed = !e.currentTarget.disabled },
+    onpointerup: () => { if (pressed) { pressed = false; action() } },
+    onpointercancel: () => { pressed = false },
+    onpointerleave: () => { pressed = false },
+    onclick: e => { if (!e.detail) action() },
+  }, ...children)
+}
+
+/**
  * Motion. Everything animates only transform and opacity (the GPU moves layers; no layout per frame) and is one-shot
  * via the Web Animations API, so moving a node in the DOM never replays it. Off when the phone asks for reduced motion.
  */
@@ -310,9 +328,9 @@ function buildSession() {
   /** Closes the on-screen keyboard (blurs the message box) if it is open. */
   const hideKeyboard = () => { if (document.activeElement === input) input.blur() }
   // One button: ↑ sends what is in the box; with the box empty it is 🎙 (talk instead of typing).
-  const sendButton = h('button', { class: 'send', 'aria-label': 'Send', onclick: () => composerAction() }, '↑')
+  const sendButton = tapButton({ class: 'send', 'aria-label': 'Send' }, () => composerAction(), '↑')
   // While recording: ✕ throws the recording away; the box shows a timer and how loud it hears you.
-  const cancelButton = h('button', { class: 'rec-cancel', 'aria-label': 'Cancel recording', onclick: () => stopDictation(true) })
+  const cancelButton = tapButton({ class: 'rec-cancel', 'aria-label': 'Cancel recording' }, () => stopDictation(true))
   const recStatus = h('div', { class: 'rec-status', 'aria-live': 'polite' },
     h('span', { class: 'rec-dot' }), h('span', { class: 'rec-time' }, '0:00'),
     h('span', { class: 'rec-hint listening' }, 'Listening… tap ✓ when done'),
@@ -577,7 +595,11 @@ function composerAction() {
   if (mode === 'send') return sendPrompt()
   if (mode === 'done') return stopDictation(false)
   if (mode === 'retry') return transcribe(elements.failedRecording)
-  if (mode === 'mic') return startDictation()
+  if (mode === 'mic') {
+    // The box is hidden while recording: no keyboard to type into.
+    elements.input.blur?.()
+    return startDictation()
+  }
 }
 
 function setComposerState(name) {

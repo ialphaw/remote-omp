@@ -1,0 +1,6 @@
+#!/bin/sh
+# Every commit runs the whole suite, including the phone tests in test/e2e (real Chrome as an iPhone):
+# a new feature cannot land while it breaks something that worked. Enable once per clone:
+#   git config core.hooksPath .githooks
+# Skip only in an emergency: git commit --no-verify
+exec bun run check

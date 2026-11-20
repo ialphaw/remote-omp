@@ -37,4 +37,7 @@ Control live OMP TUI sessions from your phone: Telegram pings you with short car
 
 - Logs: `~/.omp/remote/daemon.log`
 - Restart: `launchctl kickstart -k gui/$(id -u)/com.remote-omp.daemon`
-- Tests: `bun test`; types: `bunx tsc --noEmit`
+- Checks: `bun run check` runs every test, the type check, and a syntax check of the Mini App. The pre-commit hook runs it on every commit; enable it once per clone with `git config core.hooksPath .githooks`.
+- Phone tests: `bun run test:phone` (`test/e2e/`).
+  - They run the real Mini App and daemon HTTP handler in headless Google Chrome set up like an iPhone: touch, a 390×844 screen, a virtual keyboard that opens when the message box is focused, and iOS's rule that drops a tap when the page changes during it.
+  - Every fix or feature that touches what you do on the phone adds one test there.

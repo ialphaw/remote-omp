@@ -4,11 +4,14 @@
   "type": "module",
   "scripts": {
     "test": "bun test",
+    "test:phone": "bun test test/e2e",
     "typecheck": "tsc --noEmit",
+    "check": "bun test && tsc --noEmit && node --check src/miniapp/app.js",
     "daemon": "bun run src/daemon/main.ts"
   },
   "devDependencies": {
     "@types/bun": "latest",
+    "playwright-core": "^1.65.1",
     "typescript": "^5.6.0"
   }
 }

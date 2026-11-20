@@ -1,0 +1,135 @@
+/**
+ * The Mini App on a simulated iPhone: real Chrome (touch, mobile viewport), the real daemon HTTP handler, a virtual
+ * keyboard and iOS's lost-tap rule (see phone.ts). Each test is a thing you do on the phone that once worked and must
+ * keep working; when a feature breaks one, this fails before the phone does.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test'
+import { startFixture, type Fixture } from './fixture'
+import { hasChrome, Phone } from './phone'
+
+let fx: Fixture
+let phone: Phone
+// Chrome start-up plus a few polls of the 2.5 s refresh.
+setDefaultTimeout(15_000)
+
+describe.skipIf(!hasChrome)('Mini App on a phone', () => {
+  beforeAll(() => {
+    fx = startFixture()
+    fx.addSession('s1', 'Atlas Desk')
+    fx.addSession('s2', 'Docs Site', 3)
+  })
+  afterAll(() => fx.stop())
+  beforeEach(async () => {
+    await phone?.close()
+    fx.commands.length = 0
+    phone = await Phone.open(fx.url)
+  })
+  afterAll(() => phone?.close())
+
+  test('send with the keyboard open: the prompt goes, the keyboard stays open for the next one', async () => {
+    await phone.openSession('Atlas Desk')
+    await phone.openKeyboard()
+    await phone.page.keyboard.type('restart the worker')
+    // Only the send tap counts: the tap that focused the box may change the page, as on iOS.
+    const droppedBefore = await phone.droppedClicks()
+    await phone.tap('.composer .send')
+    await phone.page.waitForTimeout(300)
+    expect(await phone.droppedClicks()).toBe(droppedBefore)
+    expect(fx.commands).toEqual([['s1', { kind: 'prompt', text: 'restart the worker' }]])
+    await phone.page.waitForSelector('.msg.user .bubble:has-text("restart the worker")')
+    expect(await phone.keyboardOpen()).toBe(true)
+    expect(await phone.page.inputValue('.composer textarea')).toBe('')
+  })
+
+  test('typing shrinks the dock to the message box; ⌄ closes the keyboard and the controls return', async () => {
+    await phone.openSession('Atlas Desk')
+    expect(await phone.visible('nav.chips')).toBe(true)
+    await phone.openKeyboard()
+    expect(await phone.visible('nav.chips')).toBe(false)
+    expect(await phone.visible('.kbd-hide')).toBe(true)
+    await phone.tap('.kbd-hide')
+    await phone.settle()
+    expect(await phone.keyboardOpen()).toBe(false)
+    expect(await phone.visible('nav.chips')).toBe(true)
+  })
+
+  test('the latest message stays just above the box as the keyboard opens and closes', async () => {
+    await phone.openSession('Atlas Desk')
+    expect(await phone.distanceFromEnd()).toBeLessThanOrEqual(1)
+    await phone.openKeyboard()
+    expect(await phone.distanceFromEnd()).toBeLessThanOrEqual(1)
+    const typingGap = await phone.gapAboveComposer()
+    expect(typingGap).toBeGreaterThan(0)
+    expect(typingGap).toBeLessThan(60)
+    await phone.tap('.kbd-hide')
+    await phone.settle()
+    expect(await phone.distanceFromEnd()).toBeLessThanOrEqual(1)
+    expect(await phone.visible('.jump-end')).toBe(false)
+  })
+
+  test('scrolling up while typing keeps the keyboard; ↓ brings back the latest message', async () => {
+    await phone.openSession('Atlas Desk')
+    await phone.openKeyboard()
+    await phone.page.evaluate(() => { document.querySelector('.session-scroller')!.scrollTop = 0 })
+    await phone.page.waitForSelector('.jump-end', { state: 'visible' })
+    expect(await phone.keyboardOpen()).toBe(true)
+    await phone.tap('.jump-end')
+    await phone.page.waitForFunction(() => {
+      const s = document.querySelector('.session-scroller')!
+      return s.scrollHeight - s.scrollTop - s.clientHeight <= 1
+    })
+    expect(await phone.keyboardOpen()).toBe(true)
+    await phone.page.waitForSelector('.jump-end', { state: 'hidden' })
+  })
+
+  test('a reply arriving while you read further up does not move what you are reading', async () => {
+    await phone.openSession('Atlas Desk')
+    await phone.page.evaluate(() => { document.querySelector('.session-scroller')!.scrollTop = 200 })
+    await phone.settle()
+    const before = await phone.page.evaluate(() => document.querySelector('.session-scroller')!.scrollTop)
+    fx.registry.applyEvent('s1', { kind: 'assistant_message', text: 'A new reply at the end.' })
+    await phone.page.waitForSelector('.msg.agent:has-text("A new reply at the end.")', { timeout: 6000 })
+    await phone.settle()
+    expect(await phone.page.evaluate(() => document.querySelector('.session-scroller')!.scrollTop)).toBe(before)
+    expect(await phone.visible('.jump-end')).toBe(true)
+  })
+
+  test('🎙 records, the Mac\'s text lands in the box, and ↑ sends it', async () => {
+    await phone.openSession('Docs Site')
+    expect(await phone.page.getAttribute('.composer .send', 'aria-label')).toBe('Talk instead of typing')
+    await phone.tap('.composer .send')
+    await phone.page.waitForSelector('.composer.recording')
+    await phone.page.waitForTimeout(600)
+    await phone.tap('.composer .send')
+    await phone.page.waitForFunction(() => document.querySelector('textarea')!.value === 'dictated from the phone')
+    expect(fx.transcribed).toHaveLength(1)
+    expect(fx.transcribed[0]!.bytes).toBeGreaterThan(0)
+    await phone.tap('.composer .send')
+    await phone.page.waitForSelector('.msg.user .bubble:has-text("dictated from the phone")')
+    expect(fx.commands).toEqual([['s2', { kind: 'prompt', text: 'dictated from the phone' }]])
+  })
+
+  test('the session info sheet opens and closes', async () => {
+    await phone.openSession('Atlas Desk')
+    await phone.tap('button.info')
+    await phone.page.waitForSelector('.sheet-panel:has-text("Session info")')
+    await phone.settle()
+    await phone.tap('.close-sheet')
+    await phone.page.waitForSelector('.sheet', { state: 'detached' })
+  })
+
+  test('a tool row opens to show its command and output', async () => {
+    await phone.openSession('Atlas Desk')
+    await phone.page.evaluate(() => { document.querySelector('.session-scroller')!.scrollTop = 0 })
+    await phone.tap('.msg.tool summary')
+    await phone.page.waitForSelector('.msg.tool:has-text("CrashLoopBackOff")')
+  })
+
+  test('back to the list and into another session', async () => {
+    await phone.openSession('Atlas Desk')
+    await phone.tap('button.back')
+    await phone.page.waitForSelector('.sess-card')
+    await phone.openSession('Docs Site')
+    expect(await phone.page.textContent('.session-name .title')).toBe('Docs Site')
+  })
+})
