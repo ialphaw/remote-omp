@@ -15,11 +15,12 @@ Control live OMP TUI sessions from your phone: Telegram pings you with short car
    OMP_BIN=/opt/homebrew/bin/omp  # if launchd cannot find omp
    ```
 3. `bun install && ./scripts/install-extension.sh && ./scripts/install-daemon.sh`
-4. Mini App tunnel (keep running):
+4. Mini App tunnel: `./scripts/install-tunnel.sh` runs this as the launchd agent `com.remote-omp.tunnel`
+   (starts at login, restarts when it dies, survives closing the terminal; log `~/.omp/remote/tunnel.log`):
    ```
    cloudflared tunnel --no-autoupdate --protocol http2 --metrics 127.0.0.1:4123 --url http://127.0.0.1:4122
    ```
-   The daemon finds it and points the bot's menu button at it; restarting the tunnel is fine.
+   The daemon finds it and points the bot's menu button at it; a restart gives a new address, which is fine.
 
 ## Use
 
