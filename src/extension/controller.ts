@@ -530,6 +530,7 @@ export class RemoteController {
       model,
       status: 'running',
       activity: '',
+      intent: '',
       startedAt: this.now(),
       endedAt: null,
     }
@@ -537,10 +538,12 @@ export class RemoteController {
     this.event({ kind: 'subagent', agent: { ...info } })
   }
 
-  onSubagentTool(id: string, toolName: string, input: unknown): void {
+  onSubagentTool(id: string, toolName: string, input: unknown, intent?: string): void {
     const s = this.subagents.get(id)
     if (!s) return
     s.activity = `${toolName} ${summarizeToolArgs(input)}`.trim()
+    // A call without an intent keeps the last one, as the TUI does.
+    if (intent?.trim()) s.intent = intent.trim()
     this.event({ kind: 'subagent', agent: { ...s } })
   }
 

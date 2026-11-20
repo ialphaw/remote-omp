@@ -125,6 +125,20 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     await phone.page.waitForSelector('.msg.tool:has-text("CrashLoopBackOff")')
   })
 
+  test('a running subagent shows its name and what it is doing, in the strip and the Subagents sheet', async () => {
+    fx.registry.applyEvent('s2', { kind: 'subagent', agent: {
+      id: 'ProdS1FixCheck', name: 'task', parentId: 'Main', model: 'openai-codex/gpt-6-luna', status: 'running',
+      activity: 'bash kubectl get pods', intent: 'Inspect production deployments, runs, and Prefect logs', startedAt: Date.now(), endedAt: null,
+    } })
+    await phone.openSession('Docs Site')
+    expect(await phone.page.textContent('.agent-strip-now')).toBe('ProdS1FixCheck: Inspect production deployments, runs, and Prefect logs')
+    await phone.tap('.agent-strip')
+    await phone.page.waitForSelector('.sheet-panel .subagent')
+    expect(await phone.page.textContent('.subagent .subagent-name b')).toBe('ProdS1FixCheck')
+    expect(await phone.page.textContent('.subagent .subagent-intent')).toBe('Inspect production deployments, runs, and Prefect logs')
+    expect(await phone.page.textContent('.subagent .subagent-activity')).toBe('$ bash kubectl get pods')
+  })
+
   test('back to the list and into another session', async () => {
     await phone.openSession('Atlas Desk')
     await phone.tap('button.back')

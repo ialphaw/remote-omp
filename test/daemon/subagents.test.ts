@@ -4,7 +4,7 @@ import type { SubagentInfo } from '../../src/protocol/messages'
 
 const info = { sessionId: 's1', title: 't', cwd: '/c', model: 'm', thinking: 'h' }
 const agent = (id: string, status: SubagentInfo['status'], activity = ''): SubagentInfo =>
-  ({ id, name: 'task', parentId: 'Main', model: 'm', status, activity, startedAt: 0, endedAt: null })
+  ({ id, name: 'task', parentId: 'Main', model: 'm', status, activity, intent: '', startedAt: 0, endedAt: null })
 
 test('registry keeps a bounded transcript per subagent and clears subagents on reconnect', () => {
   const r = new SessionRegistry(() => 0)

@@ -364,6 +364,7 @@ button { cursor: pointer; }
 .subagent { display: block; width: 100%; padding: 9px 0; border-bottom: 1px solid var(--line); background: transparent; text-align: left; }
 .subagent-row { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 8px; align-items: center; }
 .subagent-activity { display: block; padding: 4px 0 0 20px; color: var(--muted); font-size: 12px; }
+.subagent-intent { display: block; padding: 4px 0 0 20px; color: #2f6fb0; font-size: 13.5px; line-height: 1.4; }
 .subagent-log { padding: 8px 0 0 20px; font-size: 13px; }
 .control-row { display: flex; flex-wrap: wrap; }
 

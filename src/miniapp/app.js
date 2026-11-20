@@ -1259,6 +1259,8 @@ function agentsContent(d) {
         h('span', { class: 'dot', 'aria-hidden': 'true' }),
         h('span', { class: 'subagent-name' }, h('b', {}, s.id), s.name && s.name !== s.id ? h('span', { class: 'muted' }, ` · ${s.name}`) : null),
         h('span', { class: 'muted' }, time)),
+      // Like the TUI: the name, then what it is doing in words; the command it runs underneath.
+      s.intent ? h('span', { class: 'subagent-intent' }, s.intent) : null,
       h('span', { class: 'subagent-activity' }, s.activity ? `$ ${s.activity}` : `model ${shortModel(s.model)}`),
       open ? h('div', { class: 'subagent-log md' }, ...(s.timeline?.length ? s.timeline.flatMap(t => md(typeof t === 'string' ? t : t.text || '')) : [s.status === 'running' ? 'No replies yet' : 'No reply recorded'])) : null)
   })
@@ -1274,7 +1276,7 @@ function patchAgents(d) {
   }
   const first = running[0]
   const head = `${running.length} ${running.length === 1 ? 'subagent' : 'subagents'}`
-  const now = `${first.id}: ${first.activity || 'starting…'}`
+  const now = `${first.id}: ${first.intent || first.activity || 'starting…'}`
   const signature = JSON.stringify([running.length, now])
   // One line: dots, count, what the newest is doing, elapsed time. The dock stays short on small phones.
   if (signature !== elements.agentSignature) {

@@ -34,6 +34,8 @@ export interface SubagentInfo {
   model: string
   status: 'running' | 'done' | 'failed'
   activity: string
+  /** What it is doing, in words: its latest tool call's intent, the description the TUI shows next to its name. */
+  intent: string
   startedAt: number
   endedAt: number | null
 }

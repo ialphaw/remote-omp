@@ -20,7 +20,7 @@ function setup() {
   registry.connect({ sessionId: 's1', title: 'jange', cwd: '/p/jange', model: 'a/opus', thinking: 'high' })
   registry.applyEvent('s1', { kind: 'assistant_message', text: 'key sk-ant-api03-abcdefghijklmnopqrstu' })
   registry.addRequest('s1', 'q1', { kind: 'ask', html: '<form><label>Name <input name="n"></label></form>' })
-  registry.applyEvent('s1', { kind: 'subagent', agent: { id: 'A', name: 'task', parentId: 'Main', model: 'm', status: 'running', activity: 'bash ls', startedAt: 0, endedAt: null } })
+  registry.applyEvent('s1', { kind: 'subagent', agent: { id: 'A', name: 'task', parentId: 'Main', model: 'm', status: 'running', activity: 'bash ls', intent: 'Listing files', startedAt: 0, endedAt: null } })
   registry.applyEvent('s1', { kind: 'subagent_message', id: 'A', text: 'token=abcdef123' })
   const commands: [string, Command][] = []
   const handler = createHandler({
@@ -132,7 +132,7 @@ describe('Mini App API', () => {
     const { req } = setup()
     const body = await (await req('/api/sessions/s1')).json()
     expect(body.subagents).toEqual([
-      { id: 'A', name: 'task', parentId: 'Main', model: 'm', status: 'running', activity: 'bash ls', startedAt: 0, endedAt: null, timeline: ['token=[redacted]'] },
+      { id: 'A', name: 'task', parentId: 'Main', model: 'm', status: 'running', activity: 'bash ls', intent: 'Listing files', startedAt: 0, endedAt: null, timeline: ['token=[redacted]'] },
     ])
   })
   test('redacts every session-derived string in API detail', async () => {
@@ -141,7 +141,7 @@ describe('Mini App API', () => {
     registry.applyEvent('s1', { kind: 'todos', phases: [{ name: 'token=abcdef123', tasks: [{ content: 'token=abcdef123', status: 'pending' }] }] })
     registry.applyEvent('s1', { kind: 'subagent', agent: {
       id: 'A', name: 'token=abcdef123', parentId: 'Main', model: 'm', status: 'running',
-      activity: 'bash token=abcdef123', startedAt: 0, endedAt: null,
+      activity: 'bash token=abcdef123', intent: '', startedAt: 0, endedAt: null,
     } })
     registry.addRequest('s1', 'q2', {
       kind: 'ask',
