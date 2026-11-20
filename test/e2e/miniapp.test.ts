@@ -3,6 +3,7 @@
  * keyboard and iOS's lost-tap rule (see phone.ts). Each test is a thing you do on the phone that once worked and must
  * keep working; when a feature breaks one, this fails before the phone does.
  */
+import { existsSync, readFileSync } from 'node:fs'
 import { afterAll, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test'
 import { startFixture, type Fixture } from './fixture'
 import { hasChrome, Phone } from './phone'
@@ -92,6 +93,51 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     await phone.settle()
     expect(await phone.page.evaluate(() => document.querySelector('.session-scroller')!.scrollTop)).toBe(before)
     expect(await phone.visible('.jump-end')).toBe(true)
+  })
+
+  test('📎 attach a photo and a file while typing: thumbnails show, ✕ removes one, ↑ sends them with the text', async () => {
+    await phone.openSession('Atlas Desk')
+    await phone.openKeyboard()
+    await phone.page.keyboard.type('what is on this screen?')
+    // A big screenshot, as an iPhone makes them: it should reach the Mac shrunk to a JPEG.
+    const png = Buffer.from((await phone.page.evaluate(() => {
+      const c = document.createElement('canvas')
+      c.width = 3000
+      c.height = 2000
+      const g = c.getContext('2d')!
+      for (let i = 0; i < 300; i++) { g.fillStyle = `hsl(${i}, 70%, 50%)`; g.fillRect((i * 37) % 3000, (i * 53) % 2000, 400, 300) }
+      return c.toDataURL('image/png')
+    })).split(',')[1]!, 'base64')
+    const droppedBefore = await phone.droppedClicks()
+    const chooser = phone.page.waitForEvent('filechooser')
+    await phone.tap('.composer .attach')
+    await (await chooser).setFiles([
+      { name: 'screen.png', mimeType: 'image/png', buffer: png },
+      { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('deploy notes') },
+      { name: 'extra.txt', mimeType: 'text/plain', buffer: Buffer.from('not this one') },
+    ])
+    expect(await phone.droppedClicks()).toBe(droppedBefore)
+    await phone.page.waitForFunction(() => document.querySelectorAll('.attach-tray .attach-item').length === 3)
+    expect(await phone.page.locator('.attach-tray img').count()).toBe(1)
+    await phone.tap('[aria-label="Remove extra.txt"]')
+    await phone.page.waitForFunction(() => document.querySelectorAll('.attach-tray .attach-item').length === 2)
+    expect(await phone.keyboardOpen()).toBe(true)
+
+    await phone.tap('.composer .send')
+    await phone.page.waitForFunction(() => document.querySelector('.attach-tray')!.hasAttribute('hidden'))
+    await phone.page.waitForSelector('.msg.user:not(.pending) .file-chip:has-text("notes.txt")')
+    expect(await phone.page.locator('.msg.user.pending').count()).toBe(0)
+    expect(await phone.keyboardOpen()).toBe(true)
+    const [sessionId, cmd] = fx.commands.at(-1)!
+    expect(sessionId).toBe('s1')
+    if (cmd.kind !== 'prompt') throw new Error(`expected a prompt, got ${cmd.kind}`)
+    expect(cmd.files?.map(f => [f.name, f.mimeType])).toEqual([['screen.jpg', 'image/jpeg'], ['notes.txt', 'text/plain']])
+    expect(cmd.text).toBe(`what is on this screen?\n\n📎 Attached from the phone:\n${cmd.files!.map(f => `- ${f.path} (${f.mimeType})`).join('\n')}`)
+    for (const f of cmd.files!) expect(f.path.startsWith(fx.uploadDir) && existsSync(f.path)).toBe(true)
+    expect(readFileSync(cmd.files![1]!.path, 'utf8')).toBe('deploy notes')
+    const jpeg = readFileSync(cmd.files![0]!.path)
+    expect(jpeg.subarray(0, 2).toString('hex')).toBe('ffd8')
+    expect(jpeg.byteLength).toBeLessThan(png.byteLength)
   })
 
   test('🎙 records, the Mac\'s text lands in the box, and ↑ sends it', async () => {

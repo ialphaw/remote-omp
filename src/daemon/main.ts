@@ -102,6 +102,7 @@ async function main() {
       staticDir: join(import.meta.dir, '..', 'miniapp'),
       transcriber,
       perfLog: line => appendFileSync(join(remoteDir(), 'perf.log'), `${line}\n`, { mode: 0o600 }),
+      uploadDir: join(remoteDir(), 'uploads'),
     }),
   })
   log(`mini app on http://127.0.0.1:${http.port}`)

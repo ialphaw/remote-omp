@@ -113,8 +113,25 @@ export type RequestPayload =
   | { kind: 'ask'; html: string }
   | { kind: 'plan'; reviewId: string; title: string; planContent: string; choices: PlanChoice[] }
 
+/** A file sent from the phone with a prompt, saved on the Mac (under ~/.omp/remote/uploads) by the daemon. */
+export interface PromptFile {
+  path: string
+  name: string
+  mimeType: string
+}
+
+/** Starts the note the daemon appends to a prompt with files; the Mini App finds it to draw the files as chips. */
+export const ATTACHED_MARK = '📎 Attached from the phone:'
+
+/** The prompt text plus where each file is, so the agent can open them (any session, even one not yet restarted). */
+export function withAttachedNote(text: string, files: PromptFile[]): string {
+  if (!files.length) return text
+  const note = [ATTACHED_MARK, ...files.map(f => `- ${f.path} (${f.mimeType})`)].join('\n')
+  return text ? `${text}\n\n${note}` : note
+}
+
 export type Command =
-  | { kind: 'prompt'; text: string }
+  | { kind: 'prompt'; text: string; files?: PromptFile[] }
   | { kind: 'abort' }
   | { kind: 'set_model'; spec: string }
   | { kind: 'set_thinking'; level: string }

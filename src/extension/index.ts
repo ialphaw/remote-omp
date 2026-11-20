@@ -1,9 +1,11 @@
-import { basename } from 'node:path'
+import { readFileSync, realpathSync, statSync } from 'node:fs'
+import { basename, join, sep } from 'node:path'
 import { codeFingerprint } from '../protocol/build'
-import { socketPath } from '../protocol/paths'
+import type { PromptFile } from '../protocol/messages'
+import { remoteDir, socketPath } from '../protocol/paths'
 import { Bridge, type BridgeState } from './bridge'
 import { RemoteController, type Host, type JobSnapshot } from './controller'
-import type { AsyncJobSnapshot, CtxLike, PiLike } from './omp-types'
+import type { AsyncJobSnapshot, CtxLike, PiLike, UserBlock, UserContent } from './omp-types'
 
 /** Fingerprint of the code this process loaded; it never changes until OMP restarts. */
 const BUILD = (() => {
@@ -22,6 +24,33 @@ const STATUS_TEXT: Record<BridgeState, string | undefined> = {
 }
 
 const modelId = (m: { provider: string; id: string } | undefined) => (m ? `${m.provider}/${m.id}` : 'unknown')
+
+const INLINE_IMAGE_TYPES: Record<string, true> = { 'image/jpeg': true, 'image/png': true, 'image/gif': true, 'image/webp': true }
+const INLINE_IMAGE_MAX = 20 * 1024 * 1024
+
+/**
+ * The message for OMP: the text alone, or the text plus the phone's photos as images the model sees directly.
+ * Only files the daemon saved under `uploadDir` are read; everything else stays a path in the text.
+ */
+export function userContent(text: string, files: PromptFile[] | undefined, seesImages: boolean, uploadDir = join(remoteDir(), 'uploads')): UserContent {
+  if (!seesImages || !files?.length) return text
+  let root: string
+  try {
+    root = realpathSync(uploadDir) + sep
+  } catch {
+    return text
+  }
+  const images: UserBlock[] = []
+  for (const f of files) {
+    if (!INLINE_IMAGE_TYPES[f.mimeType]) continue
+    try {
+      const real = realpathSync(f.path)
+      if (!real.startsWith(root) || statSync(real).size > INLINE_IMAGE_MAX) continue
+      images.push({ type: 'image', data: readFileSync(real).toString('base64'), mimeType: f.mimeType })
+    } catch { /* gone or unreadable: the path in the text still says where it was */ }
+  }
+  return images.length ? [{ type: 'text', text }, ...images] : text
+}
 
 const JOB_STATUSES: Record<string, true> = { running: true, completed: true, failed: true, cancelled: true }
 
@@ -93,7 +122,11 @@ const host: Host = {
     return active.join(',') || 'none'
   },
   isIdle: () => need().c.isIdle(),
-  sendUserMessage: text => need().p.sendUserMessage(text),
+  // Models without image input get the paths only (in the text), not image blocks they would reject.
+  sendUserMessage: (text, files) => {
+    const { c, p } = need()
+    p.sendUserMessage(userContent(text, files, c.models.current()?.input?.includes('image') ?? false))
+  },
   abort: () => need().c.abort(),
   setModel: async spec => {
     const { c, p } = need()

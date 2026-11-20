@@ -17,7 +17,7 @@ const state = {
   view: 'list', sessionId: null, sessions: [], detail: null, sheet: null, models: null,
   modelLoading: false, error: null, targetApplied: false, openSub: null,
   composerDraft: '', askDraftRequestId: null, openTools: new Set(), toolBodies: new Map(),
-  toolLoading: new Set(), stickToEnd: false, rev: null, pending: [],
+  toolLoading: new Set(), stickToEnd: false, rev: null, pending: [], attachments: [],
   homeCards: new Map(), chatNodes: new Map(), chatSignatures: new Map(), chatOrder: [],
   requestSignature: null, sheetSignature: null,
 }
@@ -372,6 +372,12 @@ function buildSession() {
   const sendButton = tapButton({ class: 'send', 'aria-label': 'Send' }, () => composerAction(), '↑')
   // While recording: ✕ throws the recording away; the box shows a timer and how loud it hears you.
   const cancelButton = tapButton({ class: 'rec-cancel', 'aria-label': 'Cancel recording' }, () => stopDictation(true))
+  // 📎 Photos, camera or files for the next message. The picker sits in the page (iOS opens it from a tap only).
+  const picker = h('input', { type: 'file', multiple: true, class: 'attach-picker', tabindex: '-1', 'aria-hidden': 'true',
+    onchange: e => { addFiles(e.target.files); e.target.value = '' } })
+  const attachButton = tapButton({ class: 'attach', 'aria-label': 'Attach photos or files' }, () => picker.click())
+  // What goes with the next message: thumbnails (photos) or names (files), each with ✕.
+  const tray = h('div', { class: 'attach-tray', hidden: true })
   const recStatus = h('div', { class: 'rec-status', 'aria-live': 'polite' },
     h('span', { class: 'rec-dot' }), h('span', { class: 'rec-time' }, '0:00'),
     h('span', { class: 'rec-hint listening' }, 'Listening… tap ✓ when done'),
@@ -393,7 +399,8 @@ function buildSession() {
     agentStrip,
     todoStrip,
     chips,
-    h('div', { class: 'composer' }, hideButton, cancelButton, input, recStatus, sendButton))
+    tray,
+    h('div', { class: 'composer' }, hideButton, attachButton, cancelButton, input, recStatus, sendButton, picker))
   app.replaceChildren(header, scroller, dock)
   elements.jumpButton = jumpButton
   elements.atEnd = true
@@ -427,6 +434,8 @@ function buildSession() {
   elements.send = sendButton
   elements.composer = sendButton.parentNode
   elements.recStatus = recStatus
+  elements.tray = tray
+  renderTray()
   elements.failedRecording = null
   elements.offline = false
   syncSendButton()
@@ -541,35 +550,52 @@ function glide(change, input) {
 
 function sendPrompt() {
   const text = elements.input.value.trim()
-  if (!text || elements.input.disabled) return
+  const files = state.attachments
+  if ((!text && !files.length) || elements.input.disabled) return
   elements.input.value = ''
   elements.input.style.height = 'auto'
   state.composerDraft = ''
+  state.attachments = []
+  renderTray()
   syncSendButton()
-  return deliverPrompt(text)
+  return deliverPrompt(text, files)
 }
 
-const userCount = (d, text) => (d?.timeline || []).filter(i => i.kind === 'user' && i.text === text).length
+/** Same text as ATTACHED_MARK in src/protocol/messages.ts: the daemon appends it, with the file paths, to a prompt with files. */
+const ATTACHED_MARK = '📎 Attached from the phone:'
+
+/** Whether a user message in the chat is the one this pending prompt became (the Mac appends the files' paths). */
+function sentAs(p, text) {
+  if (!p.files.length) return text === p.text
+  return text.startsWith(p.text ? `${p.text}\n\n${ATTACHED_MARK}` : ATTACHED_MARK)
+}
+
+const userCount = (d, p) => (d?.timeline || []).filter(i => i.kind === 'user' && sentAs(p, i.text)).length
 
 /**
  * The prompt shows at once as a "Sending…" bubble: the Mac takes a second or two to confirm it. The bubble goes away
  * when the real message arrives (poll or ack); if sending fails it stays, marked "Not sent", and a tap resends it.
+ * `files`: attachments from the tray, uploaded with the prompt.
  */
-async function deliverPrompt(text) {
+async function deliverPrompt(text, files = []) {
   const status = h('span', { class: 'msg-status' }, state.detail?.status === 'working' ? 'Steering…' : 'Sending…')
-  const pending = { text, before: userCount(state.detail, text), node: h('div', { class: 'msg user pending' }, h('div', { class: 'bubble' }, text), status) }
+  const pending = { text, files, node: h('div', { class: 'msg user pending' }, h('div', { class: 'bubble' }, text || null, attachmentPreview(files)), status) }
+  pending.before = userCount(state.detail, pending)
   state.pending.push(pending)
   placePending()
   animate(pending.node, FADE_UP, 240)
   scrollToEnd(true)
-  const ack = await command({ kind: 'prompt', text }, null)
+  const cmd = files.length
+    ? { kind: 'prompt', text, attachments: files.map(f => ({ name: f.name, mimeType: f.mimeType, data: f.data })) }
+    : { kind: 'prompt', text }
+  const ack = await command(cmd, null)
   if (ack?.ok) return dropPending(pending)
   pending.failed = true
   pending.node.className = 'msg user failed'
   status.textContent = 'Not sent · tap to retry'
   pending.node.addEventListener('click', () => {
     dropPending(pending)
-    deliverPrompt(text)
+    deliverPrompt(text, files)
   })
 }
 
@@ -582,11 +608,106 @@ function dropPending(p) {
 function placePending() {
   if (!elements.chat) return
   for (const p of [...state.pending]) {
-    if (!p.failed && userCount(state.detail, p.text) > p.before) { dropPending(p); continue }
+    if (!p.failed && userCount(state.detail, p) > p.before) { dropPending(p); continue }
     const anchor = elements.liveNode && elements.liveNode.parentNode === elements.chat ? elements.liveNode : null
     if (p.node.nextSibling !== anchor || p.node.parentNode !== elements.chat) elements.chat.insertBefore(p.node, anchor)
   }
   if (state.pending.length && elements.chatEmpty.parentNode === elements.chat) elements.chatEmpty.remove()
+}
+
+const ATTACH_MAX_FILES = 10
+const ATTACH_MAX_BYTES = 25 * 1024 * 1024
+/** Photos are sent at most this many pixels on the long side (plenty for the model, quick to upload). */
+const IMAGE_MAX_SIDE = 2048
+let attachSeq = 0
+
+async function addFiles(list) {
+  for (const file of [...(list || [])]) {
+    if (state.attachments.length >= ATTACH_MAX_FILES) { toast(`📎 At most ${ATTACH_MAX_FILES} files per message`); break }
+    try {
+      const a = await readAttachment(file)
+      if (a.size > ATTACH_MAX_BYTES) { toast(`📎 ${a.name} is over ${ATTACH_MAX_BYTES / 1024 / 1024} MB`); continue }
+      state.attachments.push(a)
+    } catch {
+      toast(`📎 Could not read ${file.name || 'that file'}`)
+    }
+  }
+  renderTray()
+  syncSendButton()
+}
+
+/** A picked file ready to send: big or HEIC photos become a JPEG at most IMAGE_MAX_SIDE wide; other files go as they are. */
+async function readAttachment(file) {
+  let blob = file
+  let name = file.name || 'file'
+  let mimeType = file.type || 'application/octet-stream'
+  if (/^image\/(jpeg|png|webp|heic|heif)$/.test(mimeType)) {
+    const small = await shrinkImage(file).catch(() => null)
+    if (small) {
+      blob = small
+      mimeType = 'image/jpeg'
+      name = `${name.replace(/\.[^.]+$/, '')}.jpg`
+    }
+  }
+  const data = await new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result).split(',')[1] || '')
+    reader.onerror = () => reject(reader.error)
+    reader.readAsDataURL(blob)
+  })
+  const url = mimeType.startsWith('image/') && typeof URL !== 'undefined' && URL.createObjectURL ? URL.createObjectURL(blob) : null
+  return { id: ++attachSeq, name, mimeType, data, size: blob.size, url }
+}
+
+/** Null when the photo is fine as it is (small enough, a format the model reads). */
+async function shrinkImage(file) {
+  if (typeof createImageBitmap !== 'function') return null
+  const bitmap = await createImageBitmap(file)
+  const scale = Math.min(1, IMAGE_MAX_SIDE / Math.max(bitmap.width, bitmap.height))
+  if (scale === 1 && !/heic|heif/.test(file.type) && file.size <= 1_500_000) {
+    bitmap.close?.()
+    return null
+  }
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.round(bitmap.width * scale)
+  canvas.height = Math.round(bitmap.height * scale)
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+  bitmap.close?.()
+  return new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.85))
+}
+
+function renderTray() {
+  const tray = elements.tray
+  if (!tray) return
+  tray.hidden = !state.attachments.length
+  tray.replaceChildren(...state.attachments.map(a => h('div', { class: 'attach-item' },
+    a.url ? h('img', { src: a.url, alt: a.name }) : h('span', { class: 'attach-file' }, a.name),
+    tapButton({ class: 'attach-remove', 'aria-label': `Remove ${a.name}` }, () => {
+      state.attachments = state.attachments.filter(x => x !== a)
+      renderTray()
+      syncSendButton()
+    }))))
+}
+
+/** Thumbnails (photos) and names (files) inside a "Sending…" bubble. */
+function attachmentPreview(files) {
+  if (!files.length) return null
+  return h('div', { class: 'bubble-files' }, ...files.map(f => f.url
+    ? h('img', { class: 'bubble-thumb', src: f.url, alt: f.name })
+    : h('span', { class: 'file-chip' }, `📎 ${f.name}`)))
+}
+
+/** A sent prompt: its text, then a chip per attached file instead of the paths the Mac appended. */
+function userBubble(text) {
+  const at = text.indexOf(ATTACHED_MARK)
+  if (at < 0) return h('div', { class: 'bubble' }, text)
+  const body = text.slice(0, at).trim()
+  const files = text.slice(at + ATTACHED_MARK.length).split('\n').map(line => line.match(/^- (.*) \(([^()]*)\)$/)).filter(Boolean)
+  return h('div', { class: 'bubble' }, body || null,
+    h('div', { class: 'bubble-files' }, ...files.map(([, path, type]) => {
+      const name = path.split('/').pop().replace(/^\d+-\d+-/, '')
+      return h('span', { class: 'file-chip' }, `${type.startsWith('image/') ? '🖼' : '📎'} ${name}`)
+    })))
 }
 
 /**
@@ -615,7 +736,7 @@ const DICTATION_MAX_MS = 3 * 60_000
 function sendMode() {
   if (dictation) return 'done'
   if (elements.composer?.className.includes('transcribing')) return 'busy'
-  if (elements.input.value.trim()) return 'send'
+  if (elements.input.value.trim() || state.attachments.length) return 'send'
   return elements.failedRecording ? 'retry' : 'mic'
 }
 
@@ -914,7 +1035,7 @@ function logLine(i, id) {
           arg ? h('span', { class: 'tool-arg' }, arg) : null),
         ...(isOpen ? toolBody(i, id) : [])))
   }
-  if (i.kind === 'user') return h('div', { class: 'msg user', 'data-id': id }, h('div', { class: 'bubble' }, i.text))
+  if (i.kind === 'user') return h('div', { class: 'msg user', 'data-id': id }, userBubble(i.text))
   if (i.kind === 'notice' && i.badge) {
     const icon = i.badge === 'compacted' || i.badge === 'job-done' ? '✓' : i.badge === 'compaction-failed' || i.badge === 'job-failed' ? '✗' : '🗜'
     return h('div', { class: `msg badge-line ${i.badge}`, 'data-id': id }, h('span', { class: 'badge' }, h('b', { 'aria-hidden': 'true' }, icon), i.text))
@@ -1006,7 +1127,7 @@ function patchChat(d) {
         state.chatNodes.set(entry.id, next)
         state.chatSignatures.set(entry.id, entry.signature)
         // A new row rises into place. Not your own prompt: its "Sending…" bubble already did, and this replaces it.
-        const yours = entry.item.kind === 'user' && state.pending.some(p => !p.failed && p.text === entry.item.text)
+        const yours = entry.item.kind === 'user' && state.pending.some(p => !p.failed && sentAs(p, entry.item.text))
         if (!first && !yours) animate(next, FADE_UP, 260)
         changed = true
       }
@@ -1598,6 +1719,7 @@ function open(id) {
   state.composerDraft = ''
   state.askDraftRequestId = null
   state.pending = []
+  state.attachments = []
   state.sheet = null
   state.stickToEnd = true
   state.chatNodes = new Map()
@@ -1620,6 +1742,7 @@ function back() {
   state.composerDraft = ''
   state.askDraftRequestId = null
   state.pending = []
+  state.attachments = []
   state.stickToEnd = false
   const t0 = perfNow()
   const tap = perf.sinceTap()

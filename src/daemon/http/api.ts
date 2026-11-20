@@ -1,9 +1,10 @@
 import { basename, join } from 'node:path'
 import { formatAskAnswer, parseAskForm, type AskValues } from '../../protocol/askForm'
-import { COMMAND_KINDS, type Ack, type Command } from '../../protocol/messages'
+import { COMMAND_KINDS, withAttachedNote, type Ack, type Command } from '../../protocol/messages'
 import { statusOf, type SessionRecord, type SessionRegistry } from '../registry'
 import { needsYouText, redact } from '../telegram/format'
 import type { Transcriber } from '../stt'
+import { AttachmentError, saveAttachments } from '../uploads'
 import { validateInitData } from './initData'
 
 export interface ApiDeps {
@@ -18,6 +19,8 @@ export interface ApiDeps {
   nowSec?: () => number
   /** Timings the Mini App measures on the phone (taps, requests, page load), one JSON line each. */
   perfLog?: (line: string) => void
+  /** Where photos and files sent with a prompt are saved (one folder per session). */
+  uploadDir?: string
 }
 
 const STATIC: Record<string, { file: string; type: string }> = {
@@ -148,10 +151,25 @@ export function createHandler(deps: ApiDeps): (req: Request) => Promise<Response
       return json({ detail: redact(item.detail ?? ''), output: redact(item.output ?? ''), images: item.images ?? [], isError: Boolean(item.isError) })
     }
     if (req.method === 'POST' && m[2] === 'command') {
-      const body = (await req.json().catch(() => null)) as { command?: { kind?: unknown } } | null
+      const body = (await req.json().catch(() => null)) as { command?: { kind?: unknown; text?: unknown; attachments?: unknown } } | null
       const kind = body?.command?.kind
       if (typeof kind !== 'string' || !COMMAND_KINDS.has(kind)) return json({ error: 'invalid command' }, 400)
-      return json(await deps.sendCommand(sessionId, body!.command as Command))
+      const { attachments, ...command } = body!.command as Command & { attachments?: unknown }
+      // Photos and files from the phone: saved here, their paths appended to the prompt, and passed to the session.
+      if (command.kind === 'prompt' && attachments !== undefined) {
+        if (!deps.uploadDir) return json({ ok: false, error: 'attachments are off on the Mac' }, 501)
+        if (typeof command.text !== 'string') return json({ error: 'invalid command' }, 400)
+        try {
+          const files = await saveAttachments(deps.uploadDir, sessionId, attachments)
+          return json(await deps.sendCommand(sessionId, { kind: 'prompt', text: withAttachedNote(command.text.trim(), files), files }))
+        } catch (err) {
+          if (err instanceof AttachmentError) return json({ ok: false, error: err.message }, 400)
+          throw err
+        }
+      }
+      // Only the daemon names files on the Mac: paths a client sends are dropped.
+      if (command.kind === 'prompt') return json(await deps.sendCommand(sessionId, { kind: 'prompt', text: command.text }))
+      return json(await deps.sendCommand(sessionId, command as Command))
     }
     if (req.method === 'POST' && m[2] === 'ask' && m[3]) {
       const body = (await req.json().catch(() => null)) as { values?: AskValues } | null

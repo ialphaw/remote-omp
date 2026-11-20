@@ -8,6 +8,7 @@ import {
   type HistoryItem,
   type HistoryReason,
   type JobInfo,
+  type PromptFile,
   type RequestPayload,
   type SessionEvent,
   type SessionInfo,
@@ -22,7 +23,8 @@ export interface Host {
   sessionInfo(): SessionInfo
   modes(): string
   isIdle(): boolean
-  sendUserMessage(text: string): void
+  /** `files`: what the phone attached (saved by the daemon); images go to the model inline when it can see them. */
+  sendUserMessage(text: string, files?: PromptFile[]): void
   abort(): void
   setModel(spec: string): Promise<string>
   setThinking(level: string): void
@@ -330,7 +332,7 @@ export class RemoteController {
     switch (c.kind) {
       case 'prompt': {
         const steered = !this.host.isIdle()
-        this.host.sendUserMessage(c.text)
+        this.host.sendUserMessage(c.text, c.files)
         this.event({ kind: 'user_message', text: c.text })
         return { ok: true, data: { steered } }
       }

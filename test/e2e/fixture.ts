@@ -1,3 +1,5 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHandler } from '../../src/daemon/http/api'
 import { SessionRegistry } from '../../src/daemon/registry'
@@ -18,6 +20,8 @@ export function startFixture() {
   const registry = new SessionRegistry()
   const commands: [string, Command][] = []
   const transcribed: { bytes: number; type: string }[] = []
+  /** Where the fake Mac saves photos and files sent with prompts. */
+  const uploadDir = mkdtempSync(join(tmpdir(), 'romp-e2e-uploads-'))
   /** What the fake Mac hears in the next recording. */
   const speech = { text: 'dictated from the phone' }
   const transcriber: Transcriber = {
@@ -33,6 +37,7 @@ export function startFixture() {
     staticDir: MINIAPP,
     menuTarget: () => null,
     transcriber,
+    uploadDir,
     async sendCommand(sessionId, command) {
       commands.push([sessionId, command])
       // OMP echoes an accepted prompt back as the user's message.
@@ -77,8 +82,12 @@ export function startFixture() {
     commands,
     transcribed,
     speech,
+    uploadDir,
     addSession,
-    stop: () => server.stop(true),
+    stop: () => {
+      server.stop(true)
+      rmSync(uploadDir, { recursive: true, force: true })
+    },
   }
 }
 

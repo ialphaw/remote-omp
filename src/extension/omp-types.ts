@@ -1,7 +1,13 @@
 export interface ModelLike {
   provider: string
   id: string
+  /** What the model reads, e.g. ['text', 'image']. */
+  input?: string[]
 }
+
+export type UserBlock = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }
+/** What `pi.sendUserMessage` takes: text, or text and images. */
+export type UserContent = string | UserBlock[]
 
 export interface CtxLike {
   mode: string
@@ -59,7 +65,7 @@ export type AnyEvent = any
 export interface PiLike {
   on(event: string, handler: (event: AnyEvent, ctx: CtxLike) => unknown): void
   registerCommand(name: string, def: { description: string; handler: (args: string, ctx: CtxLike) => Promise<void> | void }): void
-  sendUserMessage(text: string): void
+  sendUserMessage(content: UserContent): void
   setModel(model: ModelLike): Promise<boolean> | boolean
   setThinkingLevel(level: string): void
   getThinkingLevel(): string

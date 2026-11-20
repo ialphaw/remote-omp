@@ -204,3 +204,44 @@ describe('Mini App API: speech-to-text', () => {
     expect((await handlerWith()([1])).status).toBe(501)
   })
 })
+
+describe('Mini App API: attachments', () => {
+  const setupUploads = () => {
+    const uploadDir = mkdtempSync(join(tmpdir(), 'romp-uploads-'))
+    const registry = new SessionRegistry(() => 5)
+    registry.connect({ sessionId: 's1', title: 'jange', cwd: '/p/jange', model: 'a/opus', thinking: 'high' })
+    const commands: Command[] = []
+    const handler = createHandler({
+      registry, botToken: TOKEN, allowedUserId: 42, staticDir: tmpdir(), menuTarget: () => null, nowSec: () => 1100, uploadDir,
+      sendCommand: async (_id, c) => { commands.push(c); return { ok: true } },
+    })
+    const post = (command: unknown) => handler(new Request('http://localhost/api/sessions/s1/command', {
+      method: 'POST', body: JSON.stringify({ command }), headers: { 'content-type': 'application/json', 'x-telegram-init-data': goodInit },
+    }))
+    return { post, commands, uploadDir }
+  }
+  const b64 = (s: string) => Buffer.from(s).toString('base64')
+
+  test('rejects too many or empty files without sending anything, and never forwards paths a client names', async () => {
+    const { post, commands } = setupUploads()
+    const many = Array.from({ length: 11 }, (_, i) => ({ name: `f${i}.txt`, mimeType: 'text/plain', data: b64('x') }))
+    const tooMany = await post({ kind: 'prompt', text: 'hi', attachments: many })
+    expect([tooMany.status, (await tooMany.json()).error]).toEqual([400, 'at most 10 files per message'])
+    expect((await post({ kind: 'prompt', text: 'hi', attachments: [{ name: 'a.txt', mimeType: 'text/plain', data: '' }] })).status).toBe(400)
+    expect(commands).toEqual([])
+    await post({ kind: 'prompt', text: 'hi', files: [{ path: '/etc/passwd', name: 'passwd', mimeType: 'image/png' }] })
+    expect(commands).toEqual([{ kind: 'prompt', text: 'hi' }])
+  })
+
+  test('file names cannot leave the session folder', async () => {
+    const { post, commands, uploadDir } = setupUploads()
+    await post({ kind: 'prompt', text: '', attachments: [{ name: '../../evil.sh', mimeType: 'text/x-sh; charset=utf8', data: b64('echo') }] })
+    const cmd = commands[0]
+    if (cmd?.kind !== 'prompt') throw new Error('expected a prompt')
+    const file = cmd.files![0]!
+    expect(file.path.startsWith(join(uploadDir, 's1') + '/')).toBe(true)
+    expect(file.path.slice(join(uploadDir, 's1').length + 1)).not.toContain('/')
+    expect(file.mimeType).toBe('application/octet-stream')
+    expect(cmd.text).toBe(`📎 Attached from the phone:\n- ${file.path} (application/octet-stream)`)
+  })
+})
