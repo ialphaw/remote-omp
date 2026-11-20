@@ -112,8 +112,8 @@ export function createHandler(deps: ApiDeps): (req: Request) => Promise<Response
       if (audio.byteLength === 0) return json({ error: 'empty recording' }, 400)
       if (audio.byteLength > AUDIO_MAX_BYTES) return json({ error: 'recording too long' }, 413)
       try {
-        const { text, language } = await deps.transcriber.transcribe(audio, req.headers.get('content-type') ?? '')
-        return json({ text: text.trim(), language })
+        const { text } = await deps.transcriber.transcribe(audio, req.headers.get('content-type') ?? '')
+        return json({ text: text.trim() })
       } catch (err) {
         return json({ error: `could not transcribe: ${err instanceof Error ? err.message : String(err)}` }, 422)
       }

@@ -4,7 +4,7 @@ import { loadConfig } from './config'
 import { Hub } from './hub'
 import { SessionRegistry } from './registry'
 import { startSocketServer } from './socketServer'
-import { WhisperTranscriber } from './stt'
+import { CodexTranscriber, ompTokenSource } from './stt'
 import { Summarizer } from './summarize'
 import { BotApi, TelegramError } from './telegram/api'
 import { TelegramFront } from './telegram/front'
@@ -49,9 +49,7 @@ async function main() {
     bin: config.ompBin,
     log,
   })
-  const transcriber = config.uvBin
-    ? new WhisperTranscriber({ uvBin: config.uvBin, modelDir: config.sttModelDir, languages: config.sttLanguages, log })
-    : undefined
+  const transcriber = config.sttEnabled ? new CodexTranscriber({ token: ompTokenSource(config.ompBin) }) : undefined
   let appUrl: string | null = null
   let menuTarget: string | null = null
   let hub: Hub | null = null
@@ -92,7 +90,7 @@ async function main() {
   const http = Bun.serve({
     hostname: '127.0.0.1',
     port: config.httpPort,
-    // Bun closes a request after 10 s of silence; a transcription that first loads the model can take longer.
+    // Bun closes a request after 10 s of silence; a long recording can take longer to transcribe.
     idleTimeout: 120,
     fetch: createHandler({
       registry,

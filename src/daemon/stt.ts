@@ -1,139 +1,85 @@
-import type { FileSink } from 'bun'
-import { randomUUID } from 'node:crypto'
-import { rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-
 export interface Transcript {
   text: string
-  language?: string
 }
 
 export interface Transcriber {
-  transcribe(audio: Uint8Array, mime: string): Promise<Transcript>
+  transcribe(audio: Uint8Array<ArrayBuffer>, mime: string): Promise<Transcript>
 }
 
-/** File extension ffmpeg can sniff from: iPhone records audio/mp4 (AAC), Chrome audio/webm (Opus). */
+/** File extension for the upload's name: iPhone records audio/mp4 (AAC), Chrome audio/webm (Opus). */
 export function audioExtension(mime: string): string {
   const type = mime.split(';')[0]!.trim().toLowerCase()
   return { 'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a', 'audio/aac': 'aac', 'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/wav': 'wav', 'audio/mpeg': 'mp3' }[type] ?? 'bin'
 }
 
-type Reply = { id: number; text?: string; language?: string; error?: string }
+/** Runs `omp token openai-codex [--force-refresh]` and returns the access token. */
+export type TokenSource = (forceRefresh: boolean) => Promise<string>
+
+/** Not a public OpenAI API: the dictation endpoint ChatGPT and Codex Desktop use, paid for by the ChatGPT plan. */
+const TRANSCRIBE_URL = 'https://chatgpt.com/backend-api/transcribe'
+
+export function ompTokenSource(ompBin: string): TokenSource {
+  return async forceRefresh => {
+    const proc = Bun.spawn([ompBin, 'token', 'openai-codex', ...forceRefresh ? ['--force-refresh'] : []], { stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' })
+    const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
+    if ((await proc.exited) !== 0) throw new Error(`no Codex login in OMP (${err.trim().split('\n').at(-1) || `omp token exited ${proc.exitCode}`}); run: omp login openai-codex`)
+    return out.trim()
+  }
+}
+
+/** The ChatGPT account the token belongs to, from its JWT claims; the endpoint wants it as a header. */
+function claimsOf(token: string): { account?: string; expiresAt: number } {
+  try {
+    const claims = JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8')) as { exp?: number; 'https://api.openai.com/auth'?: { chatgpt_account_id?: string } }
+    return { account: claims['https://api.openai.com/auth']?.chatgpt_account_id, expiresAt: (claims.exp ?? 0) * 1000 }
+  } catch {
+    return { expiresAt: 0 }
+  }
+}
 
 /**
- * Whisper (large-v3-turbo, MLX) on the Mac, in one long-lived Python worker: loading the model takes seconds, a
- * dictated message then takes about one. The worker starts on the first request and exits after `idleMs` without
- * requests, so the 1.6 GB model is not held in memory all day. Requests run one at a time.
+ * Speech-to-text through the Codex (ChatGPT) subscription OMP is logged in with: OMP owns the login and refreshes
+ * it, so this only borrows the current token. One round trip, about a second for a sentence, English and Persian.
  */
-export class WhisperTranscriber implements Transcriber {
-  private proc: ReturnType<typeof Bun.spawn> | null = null
-  private ready: Promise<void> | null = null
-  private readonly pending = new Map<number, { resolve(r: Reply): void; reject(e: Error): void }>()
-  private seq = 0
-  private queue: Promise<unknown> = Promise.resolve()
-  private idle: ReturnType<typeof setTimeout> | null = null
+export class CodexTranscriber implements Transcriber {
+  private token: { value: string; account?: string; expiresAt: number } | null = null
 
-  constructor(private readonly o: {
-    uvBin: string
-    modelDir: string
-    /** Whisper language codes the speaker uses; detection picks among these only (empty: any language). */
-    languages: string[]
-    idleMs?: number
-    timeoutMs?: number
-    log?: (m: string) => void
-  }) {}
+  constructor(private readonly o: { token: TokenSource; fetch?: typeof fetch; timeoutMs?: number; now?: () => number }) {}
 
-  transcribe(audio: Uint8Array, mime: string): Promise<Transcript> {
-    const run = this.queue.then(() => this.run(audio, mime))
-    this.queue = run.catch(() => {})
-    return run
+  async transcribe(audio: Uint8Array<ArrayBuffer>, mime: string): Promise<Transcript> {
+    let res = await this.post(audio, mime, await this.currentToken(false))
+    // A token revoked or refreshed elsewhere: one forced refresh, then give up.
+    if (res.status === 401) res = await this.post(audio, mime, await this.currentToken(true))
+    const body = await res.text()
+    if (!res.ok) throw new Error(`ChatGPT answered ${res.status}${res.status === 403 ? ' (this plan or client was refused)' : ''}: ${body.replace(/\s+/g, ' ').slice(0, 160)}`)
+    const text = (JSON.parse(body) as { text?: unknown }).text
+    if (typeof text !== 'string') throw new Error('ChatGPT sent no text back')
+    return { text: text.trim() }
   }
 
-  private async run(audio: Uint8Array, mime: string): Promise<Transcript> {
-    clearTimeout(this.idle ?? undefined)
-    const file = join(tmpdir(), `remote-omp-stt-${randomUUID()}.${audioExtension(mime)}`)
-    await Bun.write(file, audio)
-    try {
-      await this.start()
-      const id = ++this.seq
-      const reply = await new Promise<Reply>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          this.pending.delete(id)
-          this.stop('timed out')
-          reject(new Error('transcription timed out'))
-        }, this.o.timeoutMs ?? 120_000)
-        this.pending.set(id, {
-          resolve: r => { clearTimeout(timer); resolve(r) },
-          reject: e => { clearTimeout(timer); reject(e) },
-        })
-        const stdin = this.proc!.stdin as FileSink
-        stdin.write(`${JSON.stringify({ id, path: file, languages: this.o.languages })}\n`)
-        stdin.flush()
-      })
-      if (reply.error) throw new Error(reply.error)
-      return { text: reply.text ?? '', language: reply.language }
-    } finally {
-      await rm(file, { force: true })
-      this.idle = setTimeout(() => this.stop('idle'), this.o.idleMs ?? 10 * 60_000)
-    }
+  private async currentToken(forceRefresh: boolean): Promise<{ value: string; account?: string }> {
+    const now = (this.o.now ?? Date.now)()
+    if (!forceRefresh && this.token && this.token.expiresAt - 60_000 > now) return this.token
+    const value = await this.o.token(forceRefresh)
+    this.token = { value, ...claimsOf(value) }
+    return this.token
   }
 
-  private start(): Promise<void> {
-    if (this.ready) return this.ready
-    const worker = join(import.meta.dir, 'stt_worker.py')
-    // launchd's PATH lacks Homebrew, where ffmpeg (used to decode the recording) lives.
-    const PATH = [process.env.PATH, '/opt/homebrew/bin', '/usr/local/bin'].filter(Boolean).join(':')
-    const proc = Bun.spawn([this.o.uvBin, 'run', '--quiet', '--no-project', '--with', 'mlx-whisper', 'python', worker, this.o.modelDir], {
-      stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: { ...process.env, PATH },
+  private post(audio: Uint8Array<ArrayBuffer>, mime: string, token: { value: string; account?: string }): Promise<Response> {
+    const form = new FormData()
+    const type = mime || 'audio/mp4'
+    form.append('file', new File([audio], `dictation.${audioExtension(type)}`, { type }))
+    return (this.o.fetch ?? fetch)(TRANSCRIBE_URL, {
+      method: 'POST',
+      body: form,
+      // Never carry the token anywhere else.
+      redirect: 'manual',
+      signal: AbortSignal.timeout(this.o.timeoutMs ?? 60_000),
+      headers: {
+        authorization: `Bearer ${token.value}`,
+        ...token.account ? { 'chatgpt-account-id': token.account } : {},
+        originator: 'Codex Desktop',
+      },
     })
-    this.proc = proc
-    this.o.log?.('stt: starting whisper worker')
-    this.ready = new Promise<void>((resolve, reject) => {
-      let started = false
-      const fail = (why: string) => {
-        if (this.proc === proc) { this.proc = null; this.ready = null }
-        const err = new Error(`speech worker ${why}`)
-        if (!started) reject(err)
-        for (const p of this.pending.values()) p.reject(err)
-        this.pending.clear()
-      }
-      void (async () => {
-        // One streaming decoder: a Persian character can be split across two chunks.
-        const decoder = new TextDecoder()
-        const reader = (proc.stdout as ReadableStream<Uint8Array>).getReader()
-        let buffer = ''
-        for (let r = await reader.read(); !r.done; r = await reader.read()) {
-          buffer += decoder.decode(r.value, { stream: true })
-          let nl: number
-          while ((nl = buffer.indexOf('\n')) >= 0) {
-            const line = buffer.slice(0, nl).trim()
-            buffer = buffer.slice(nl + 1)
-            if (!line.startsWith('{')) continue
-            const msg = JSON.parse(line) as Reply & { ready?: boolean }
-            if (msg.ready) { started = true; this.o.log?.('stt: whisper ready'); resolve(); continue }
-            const p = this.pending.get(msg.id)
-            if (p) { this.pending.delete(msg.id); p.resolve(msg) }
-          }
-        }
-      })().catch(() => {})
-      void (async () => {
-        const errText = await new Response(proc.stderr as ReadableStream<Uint8Array>).text()
-        const code = await proc.exited
-        const last = errText.trim().split('\n').at(-1) ?? ''
-        if (code !== 0 && code !== null) this.o.log?.(`stt: worker exited ${code}: ${errText.trim().split('\n').slice(-3).join(' | ')}`)
-        // The phone sees why, e.g. "RuntimeError: [load_safetensors] … incomplete download".
-        fail(code === 0 || code === null || !last ? `exited (${code})` : `exited (${code}): ${last.slice(0, 200)}`)
-      })()
-    })
-    return this.ready
-  }
-
-  private stop(why: string): void {
-    if (!this.proc) return
-    this.o.log?.(`stt: stopping whisper worker (${why})`)
-    this.proc.kill()
-    this.proc = null
-    this.ready = null
   }
 }

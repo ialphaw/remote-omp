@@ -183,12 +183,11 @@ describe('Mini App API: speech-to-text', () => {
 
   test('hands the recording and its type to the transcriber and returns the text, with secrets hidden', async () => {
     const seen: [number[], string][] = []
-    const post = handlerWith({ transcribe: async (audio, mime) => { seen.push([[...audio], mime]); return { text: ' deploy with key sk-ant-api03-abcdefghijklmnopqrstu ', language: 'en' } } })
+    const post = handlerWith({ transcribe: async (audio, mime) => { seen.push([[...audio], mime]); return { text: ' deploy with key sk-ant-api03-abcdefghijklmnopqrstu ' } } })
     const res = await post([1, 2, 3])
     const body = await res.json()
     expect(res.status).toBe(200)
     expect(seen).toEqual([[[1, 2, 3], 'audio/mp4']])
-    expect(body.language).toBe('en')
     expect(body.text.startsWith('deploy with key ')).toBe(true)
     expect(body.text).not.toContain('sk-ant-api03-abcdefghijklmnopqrstu')
   })
