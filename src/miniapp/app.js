@@ -81,11 +81,46 @@ const FADE_IN = [{ opacity: 0 }, { opacity: 1 }]
 
 const API_TIMEOUT_MS = 15_000
 
+/**
+ * Timings measured on the phone, sent to the Mac's ~/.omp/remote/perf.log every 10 s: what each request cost
+ * (waiting for the Mac vs reading the reply), how long a tap took to show its screen, and page load.
+ * The Mac alone cannot see network or rendering time on the phone.
+ */
+const perf = {
+  queue: [],
+  /** Since the finger touched the screen, from the event that triggered the current handler. */
+  sinceTap() {
+    const e = typeof window !== 'undefined' ? window.event : null
+    return e && e.timeStamp ? Math.round(perfNow() - e.timeStamp) : undefined
+  },
+  add(event) {
+    if (this.queue.length < 200) this.queue.push({ t: Math.round(perfNow()), ...event })
+  },
+  /** Calls `done(ms)` once the screen has painted what the code just changed (two frames later). */
+  painted(since, done) {
+    if (typeof requestAnimationFrame !== 'function') return
+    requestAnimationFrame(() => requestAnimationFrame(() => done(Math.round(perfNow() - since))))
+  },
+  flush() {
+    if (!this.queue.length || typeof fetch !== 'function') return
+    const events = this.queue.splice(0, 100)
+    fetch('/api/perf', {
+      method: 'POST', keepalive: true, body: JSON.stringify({ events }),
+      headers: { 'content-type': 'application/json', 'x-telegram-init-data': initData },
+    }).catch(() => {})
+  },
+}
+function perfNow() {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now()
+}
+
 /** `body`: an object (sent as JSON) or a Blob (a recording, sent as is with its type). */
 async function api(path, body, timeoutMs = API_TIMEOUT_MS) {
   // A dead tunnel can leave a request hanging with no error; time out so the user sees a failure instead of nothing.
   const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined
   const raw = typeof Blob !== 'undefined' && body instanceof Blob
+  const started = perfNow()
+  const route = path.replace(/\/sessions\/[^/?]+/, '/sessions/:id').replace(/\/items\/[^/?]+/, '/items/:id').replace(/\?.*/, '')
   let res
   try {
     res = await fetch(path, {
@@ -95,9 +130,16 @@ async function api(path, body, timeoutMs = API_TIMEOUT_MS) {
       signal,
     })
   } catch (err) {
+    perf.add({ k: 'req', route, ms: Math.round(perfNow() - started), failed: err && err.name || 'error' })
     throw new Error(err && err.name === 'TimeoutError' ? 'no answer from the Mac (connection lost?)' : 'cannot reach the Mac (connection lost?)')
   }
+  const answered = perfNow()
   const data = await res.json().catch(() => ({}))
+  perf.add({
+    k: 'req', route, status: res.status, unchanged: data.unchanged ? 1 : undefined,
+    // wait: until the reply starts (network both ways + the Mac); read: downloading and parsing it.
+    wait: Math.round(answered - started), read: Math.round(perfNow() - answered),
+  })
   if (!res.ok) throw new Error(data.error || (res.status >= 500 ? `the Mac is unreachable (${res.status})` : res.statusText))
   return data
 }
@@ -1562,8 +1604,11 @@ function open(id) {
   state.chatSignatures = new Map()
   state.chatOrder = []
   state.requestSignature = null
+  const t0 = perfNow()
+  const tap = perf.sinceTap()
   render(1)
-  return refresh()
+  perf.painted(t0, ms => perf.add({ k: 'open-screen', ms, tap }))
+  return refresh().then(() => perf.painted(t0, ms => perf.add({ k: 'open-chat', ms, tap })))
 }
 
 function back() {
@@ -1576,11 +1621,17 @@ function back() {
   state.askDraftRequestId = null
   state.pending = []
   state.stickToEnd = false
+  const t0 = perfNow()
+  const tap = perf.sinceTap()
   render(-1)
-  return refresh()
+  perf.painted(t0, ms => perf.add({ k: 'back-screen', ms, tap }))
+  return refresh().then(() => perf.painted(t0, ms => perf.add({ k: 'back-list', ms, tap })))
 }
 
 if (tg?.BackButton) tg.BackButton.onClick(back)
 setInterval(() => { if (document.visibilityState === 'visible') refresh() }, 2500)
+setInterval(() => perf.flush(), 10_000)
+if (typeof document !== 'undefined' && document.addEventListener) document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') perf.flush() })
+perf.add({ k: 'load', ms: Math.round(perfNow()) })
 render()
 refresh()

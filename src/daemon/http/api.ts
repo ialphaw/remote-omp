@@ -16,6 +16,8 @@ export interface ApiDeps {
   /** Speech-to-text for the message box's 🎙 button; absent when it is switched off. */
   transcriber?: Transcriber
   nowSec?: () => number
+  /** Timings the Mini App measures on the phone (taps, requests, page load), one JSON line each. */
+  perfLog?: (line: string) => void
 }
 
 const STATIC: Record<string, { file: string; type: string }> = {
@@ -39,6 +41,7 @@ const json = (body: unknown, status = 200) =>
 
 /** About 10 minutes of AAC/Opus speech; a dictated message is far less. */
 const AUDIO_MAX_BYTES = 20 * 1024 * 1024
+const PERF_MAX_EVENTS = 100
 
 function summary(r: SessionRecord) {
   return {
@@ -117,6 +120,15 @@ export function createHandler(deps: ApiDeps): (req: Request) => Promise<Response
       } catch (err) {
         return json({ error: `could not transcribe: ${err instanceof Error ? err.message : String(err)}` }, 422)
       }
+    }
+    // The phone reports how long things took there; the Mac cannot see network or render time otherwise.
+    if (req.method === 'POST' && path === '/api/perf') {
+      const body = await req.json().catch(() => null) as { events?: unknown } | null
+      const events = Array.isArray(body?.events) ? body.events.slice(0, PERF_MAX_EVENTS) : null
+      if (!events) return json({ error: 'expected {events: [...]}' }, 400)
+      const at = new Date().toISOString()
+      for (const e of events) if (e && typeof e === 'object') deps.perfLog?.(redact(JSON.stringify({ at, ...e })).slice(0, 2_000))
+      return json({ ok: true })
     }
     const m = path.match(/^\/api\/sessions\/([^/]+)(?:\/(command|ask|items)(?:\/([^/]+))?)?$/)
     if (!m) return json({ error: 'not found' }, 404)

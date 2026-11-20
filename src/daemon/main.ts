@@ -1,5 +1,6 @@
+import { appendFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { socketPath } from '../protocol/paths'
+import { remoteDir, socketPath } from '../protocol/paths'
 import { loadConfig } from './config'
 import { Hub } from './hub'
 import { SessionRegistry } from './registry'
@@ -100,6 +101,7 @@ async function main() {
       menuTarget: () => menuTarget,
       staticDir: join(import.meta.dir, '..', 'miniapp'),
       transcriber,
+      perfLog: line => appendFileSync(join(remoteDir(), 'perf.log'), `${line}\n`, { mode: 0o600 }),
     }),
   })
   log(`mini app on http://127.0.0.1:${http.port}`)
