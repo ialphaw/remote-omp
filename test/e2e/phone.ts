@@ -74,6 +74,23 @@ export class Phone {
     return this.browser.close()
   }
 
+  /**
+   * A finger drag from (x1, y1) to (x2, y2) over `ms`, as real touch events (start, moves every ~16 ms, end):
+   * what the page's swipe gestures see on an iPhone.
+   */
+  async swipe(x1: number, y1: number, x2: number, y2: number, ms = 250): Promise<void> {
+    const cdp = await this.context.newCDPSession(this.page)
+    const steps = Math.max(2, Math.round(ms / 16))
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x1, y: y1 }] })
+    for (let i = 1; i <= steps; i++) {
+      await Bun.sleep(ms / steps)
+      const f = i / steps
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x1 + (x2 - x1) * f, y: y1 + (y2 - y1) * f }] })
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await cdp.detach()
+  }
+
   /** A finger tap (touch events, then the compatibility mouse events and click Chrome derives from them). */
   tap(selector: string): Promise<void> {
     return this.page.tap(selector)

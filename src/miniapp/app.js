@@ -1324,11 +1324,79 @@ function closeSheetNode(sheet, panel) {
   sheet.style.pointerEvents = 'none'
   // `forwards`: the sheet stays hidden after the last frame instead of flashing back before it is removed.
   animate(sheet, [{ opacity: 1 }, { opacity: 0 }], 200, EASE_IN, 'forwards')
-  const slide = animate(panel, [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(40%)' }], 200, EASE_IN, 'forwards')
+  // Swiped down: it carries on down from where your finger left it. Otherwise it sinks a little while fading.
+  const from = panel?.style.transform || 'none'
+  const to = from === 'none' ? { opacity: 0, transform: 'translateY(40%)' } : { opacity: 1, transform: 'translateY(100%)' }
+  const slide = animate(panel, [{ opacity: 1, transform: from }, to], 200, EASE_IN, 'forwards')
   if (!slide) return sheet.remove()
   slide.finished.then(() => sheet.remove(), () => sheet.remove())
   // A webview sent to the background can hold `finished` back.
   setTimeout(() => sheet.remove(), 300)
+}
+
+/**
+ * A finger drag along one axis. `start(e)` says whether a touch there may become this gesture. It takes over once the
+ * finger has moved 10px mostly along `axis` in the `sign` direction: from then on the page does not scroll and
+ * `move(distance)` follows the finger; `end(distance, velocity px/ms)` on release. A touch that first moves the other
+ * way is left alone (it scrolls as usual).
+ */
+function swipe(node, { axis, sign, start, move, end }) {
+  let t = null
+  node.addEventListener('touchstart', e => {
+    const p = e.touches[0]
+    t = e.touches.length === 1 && start(e) ? { x: p.clientX, y: p.clientY, on: false, d: 0, at: 0, v: 0 } : null
+  }, { passive: true })
+  node.addEventListener('touchmove', e => {
+    if (!t) return
+    const p = e.touches[0]
+    const along = axis === 'x' ? p.clientX - t.x : p.clientY - t.y
+    const across = axis === 'x' ? p.clientY - t.y : p.clientX - t.x
+    if (!t.on) {
+      if (Math.abs(along) < 10 && Math.abs(across) < 10) return
+      if (along * sign < 10 || Math.abs(along) < Math.abs(across) * 1.3) { t = null; return }
+      t.on = true
+    }
+    e.preventDefault()
+    const d = Math.max(0, along * sign)
+    if (t.at) t.v = (d - t.d) / Math.max(1, e.timeStamp - t.at)
+    t.d = d
+    t.at = e.timeStamp
+    move(d)
+  }, { passive: false })
+  node.addEventListener('touchend', () => {
+    if (t?.on) end(t.d, t.v)
+    t = null
+  })
+  node.addEventListener('touchcancel', () => {
+    if (t?.on) end(0, 0)
+    t = null
+  })
+}
+
+/** Puts dragged nodes back where they were, smoothly. */
+function snapBack(nodes, extra) {
+  for (const n of nodes) {
+    const a = animate(n, [{ transform: n.style.transform || 'none', opacity: n.style.opacity || 1 }, { transform: 'none', opacity: 1 }], 200)
+    const clear = () => { n.style.transform = ''; n.style.opacity = '' }
+    a ? a.finished.then(clear, clear) : clear()
+  }
+  extra?.()
+}
+
+/** Swipe down on an open sheet (from its top, when it is not scrolled) to close it, like the Close button. */
+function swipeSheetDown(sheet, panel) {
+  swipe(panel, {
+    axis: 'y', sign: 1,
+    start: e => panel.scrollTop <= 0 && !e.target.closest?.('input, select, textarea, pre, .md-table'),
+    move: d => {
+      panel.style.transform = `translateY(${d}px)`
+      sheet.style.backgroundColor = `rgb(29 42 58 / ${(0.28 * Math.max(0, 1 - d / panel.offsetHeight)).toFixed(3)})`
+    },
+    end: (d, v) => {
+      if (state.sheet && (d > Math.min(140, panel.offsetHeight * 0.3) || (v > 0.5 && d > 30))) return setSheet(null)
+      snapBack([panel], () => { sheet.style.backgroundColor = '' })
+    },
+  })
 }
 
 function ensureModels() {
@@ -1359,6 +1427,7 @@ function updateSheet(force = false) {
       onclick: e => { if (e.target === e.currentTarget) setSheet(null) },
     })
     elements.sheetPanel = h('div', { class: 'sheet-panel' })
+    swipeSheetDown(elements.sheet, elements.sheetPanel)
     elements.sheetBody = h('div', { class: 'sheet-body' })
     elements.sheet.append(elements.sheetPanel)
     document.getElementById('app').append(elements.sheet)
@@ -1371,7 +1440,8 @@ function updateSheet(force = false) {
     h('button', { class: 'close-sheet', onclick: () => setSheet(null), 'aria-label': 'Close' }, 'Close'))
   const content = { info: infoContent, todos: todosContent, agents: agentsContent, jobs: jobsContent }[state.sheet] || commandContent
   elements.sheetBody.replaceChildren(...content(d))
-  elements.sheetPanel.replaceChildren(head, elements.sheetBody)
+  // The grabber says it can be swiped down; Close stays for one tap.
+  elements.sheetPanel.replaceChildren(h('div', { class: 'sheet-grabber', 'aria-hidden': 'true' }), head, elements.sheetBody)
 }
 
 function infoContent(d) {
@@ -1752,6 +1822,34 @@ function back() {
 }
 
 if (tg?.BackButton) tg.BackButton.onClick(back)
+
+/**
+ * In a session, swipe right (finger moving to the right, as iOS's back gesture) to go back to the session list. The
+ * screen follows your finger; let go past a third of the width, or with a flick, and it goes; otherwise it springs
+ * back. Not from the message box or anything that scrolls sideways (code, tables, chips, attachments).
+ */
+const appRoot = document.getElementById('app')
+if (appRoot) swipe(appRoot, {
+  axis: 'x', sign: 1,
+  start: e => state.view === 'session' && !state.sheet && !dictation
+    && !e.target.closest?.('textarea, input, pre, .md-table, .chips, .attach-tray, .sheet'),
+  move: d => {
+    for (const part of appRoot.children) {
+      part.style.transform = `translateX(${d}px)`
+      part.style.opacity = String(Math.max(0.4, 1 - d / window.innerWidth))
+    }
+  },
+  end: (d, v) => {
+    const parts = [...appRoot.children]
+    if (state.view !== 'session' || !(d > window.innerWidth / 3 || (v > 0.5 && d > 40))) return snapBack(parts)
+    hapticTap()
+    // The session slides the rest of the way out, then the list comes in.
+    let done = false
+    const go = () => { if (!done) { done = true; back() } }
+    for (const part of parts) animate(part, [{ transform: part.style.transform, opacity: part.style.opacity }, { transform: `translateX(${window.innerWidth}px)`, opacity: 0 }], 160, EASE_IN, 'forwards')?.finished.then(go, go)
+    setTimeout(go, 200)
+  },
+})
 setInterval(() => { if (document.visibilityState === 'visible') refresh() }, 2500)
 setInterval(() => perf.flush(), 10_000)
 if (typeof document !== 'undefined' && document.addEventListener) document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') perf.flush() })

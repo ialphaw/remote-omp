@@ -186,6 +186,39 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     await phone.page.waitForSelector('.sheet', { state: 'detached' })
   })
 
+  test('swipe right in a session goes back to the list; a short drag or an up-down scroll stays', async () => {
+    await phone.openSession('Atlas Desk')
+    // Scrolling the chat (mostly vertical) is not a back swipe.
+    await phone.swipe(120, 300, 160, 600, 250)
+    await phone.settle()
+    expect(await phone.visible('.composer textarea')).toBe(true)
+    // A short sideways drag springs back.
+    await phone.swipe(60, 400, 110, 402, 300)
+    await phone.settle()
+    expect(await phone.visible('.composer textarea')).toBe(true)
+    expect(await phone.page.evaluate(() => Array.from(document.getElementById('app')!.children).every(p => !(p as HTMLElement).style.transform))).toBe(true)
+    // Past a third of the screen: back to the sessions.
+    await phone.swipe(40, 400, 300, 410, 300)
+    await phone.page.waitForSelector('.sess-card')
+    expect(await phone.page.locator('.composer').count()).toBe(0)
+  })
+
+  test('swipe down on an open sheet closes it; a small pull springs back', async () => {
+    await phone.openSession('Atlas Desk')
+    await phone.tap('button.info')
+    await phone.page.waitForSelector('.sheet-panel:has-text("Session info")')
+    await phone.settle()
+    const top = await phone.page.evaluate(() => document.querySelector('.sheet-panel')!.getBoundingClientRect().top)
+    await phone.swipe(195, top + 20, 195, top + 45, 300)
+    await phone.settle()
+    expect(await phone.page.locator('.sheet').count()).toBe(1)
+    expect(await phone.page.evaluate(() => (document.querySelector('.sheet-panel') as HTMLElement).style.transform)).toBe('')
+    await phone.swipe(195, top + 20, 195, top + 320, 250)
+    await phone.page.waitForSelector('.sheet', { state: 'detached' })
+    // The session is still open underneath.
+    expect(await phone.visible('.composer textarea')).toBe(true)
+  })
+
   test('a tool row opens to show its command and output', async () => {
     await phone.openSession('Atlas Desk')
     await phone.page.evaluate(() => { document.querySelector('.session-scroller')!.scrollTop = 0 })
