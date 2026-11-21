@@ -44,17 +44,25 @@ function claimsOf(token: string): { account?: string; expiresAt: number } {
 export class CodexTranscriber implements Transcriber {
   private token: { value: string; account?: string; expiresAt: number } | null = null
 
-  constructor(private readonly o: { token: TokenSource; fetch?: typeof fetch; timeoutMs?: number; now?: () => number }) {}
+  constructor(private readonly o: { token: TokenSource; fetch?: typeof fetch; timeoutMs?: number; now?: () => number; log?: (line: string) => void }) {}
 
   async transcribe(audio: Uint8Array<ArrayBuffer>, mime: string): Promise<Transcript> {
-    let res = await this.post(audio, mime, await this.currentToken(false))
-    // A token revoked or refreshed elsewhere: one forced refresh, then give up.
-    if (res.status === 401) res = await this.post(audio, mime, await this.currentToken(true))
-    const body = await res.text()
-    if (!res.ok) throw new Error(`ChatGPT answered ${res.status}${res.status === 403 ? ' (this plan or client was refused)' : ''}: ${body.replace(/\s+/g, ' ').slice(0, 160)}`)
-    const text = (JSON.parse(body) as { text?: unknown }).text
-    if (typeof text !== 'string') throw new Error('ChatGPT sent no text back')
-    return { text: text.trim() }
+    const started = performance.now()
+    const log = (what: string) => this.o.log?.(`stt ${audio.byteLength} B ${mime || '?'}: ${what} in ${Math.round(performance.now() - started)} ms`)
+    try {
+      let res = await this.post(audio, mime, await this.currentToken(false))
+      // A token revoked or refreshed elsewhere: one forced refresh, then give up.
+      if (res.status === 401) res = await this.post(audio, mime, await this.currentToken(true))
+      const body = await res.text()
+      if (!res.ok) throw new Error(`ChatGPT answered ${res.status}${res.status === 403 ? ' (this plan or client was refused)' : ''}: ${body.replace(/\s+/g, ' ').slice(0, 160)}`)
+      const text = (JSON.parse(body) as { text?: unknown }).text
+      if (typeof text !== 'string') throw new Error('ChatGPT sent no text back')
+      log(`${text.length} chars`)
+      return { text: text.trim() }
+    } catch (err) {
+      log(`failed (${err instanceof Error ? err.message : String(err)})`)
+      throw err
+    }
   }
 
   private async currentToken(forceRefresh: boolean): Promise<{ value: string; account?: string }> {

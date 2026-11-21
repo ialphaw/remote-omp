@@ -827,7 +827,9 @@ async function startDictation() {
     return toast(e && e.name === 'NotAllowedError' ? '🎙 Microphone access was refused (Telegram or iOS settings).' : `🎙 ${e?.message || 'no microphone'}`)
   }
   const type = recordingType()
-  const recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined)
+  // 32 kbps mono is plenty for speech and makes a minute of talk ~240 KB instead of ~1 MB: much less to push
+  // through the phone's network and the tunnel, the slow part (ChatGPT itself takes ~2 s for a minute).
+  const recorder = new MediaRecorder(stream, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: 32_000 })
   const chunks = []
   const session = { recorder, stream, chunks, startedAt: Date.now(), cancelled: false, type: recorder.mimeType || type || 'audio/mp4' }
   dictation = session
@@ -835,7 +837,7 @@ async function startDictation() {
   recorder.addEventListener('dataavailable', e => { if (e.data && e.data.size) chunks.push(e.data) })
   recorder.addEventListener('stop', () => {
     for (const track of stream.getTracks()) track.stop()
-    if (!session.cancelled) transcribe(new Blob(chunks, { type: session.type }))
+    if (!session.cancelled) transcribe(new Blob(chunks, { type: session.type }), Date.now() - session.startedAt)
   })
   recorder.start()
   hapticTap()
@@ -894,21 +896,26 @@ function hapticTap() {
 }
 
 /** The Mac turns the recording into text, which lands in the box for you to read over and send. */
-async function transcribe(audio) {
+async function transcribe(audio, recordedMs) {
   const composer = elements.composer
   if (!composer) return
   elements.failedRecording = null
   setComposerState('transcribing')
   // Text only lands in the box it was recorded for: not in another session opened meanwhile.
   const here = () => elements.composer === composer
+  const started = perfNow()
+  // Every dictation goes to the Mac's perf.log right away (also failures that never reach the Mac), to see why it is slow or fails.
+  const report = extra => { perf.add({ k: 'stt', recMs: recordedMs, bytes: audio.size, type: audio.type, ms: Math.round(perfNow() - started), ...extra }); perf.flush() }
   try {
     const r = await api('/api/transcribe', audio, 120_000)
+    report({ ok: 1, chars: (r.text || '').length })
     if (!here()) return
     if (!r.text) return toast('🎙 Heard nothing in that recording.')
     const before = elements.input.value.replace(/\s+$/, '')
     elements.input.value = before ? `${before} ${r.text}` : r.text
     state.composerDraft = elements.input.value
   } catch (e) {
+    report({ error: String(e?.message || e).slice(0, 200) })
     if (!here()) return
     elements.failedRecording = audio
     toast(`✗ ${e.message} · tap ↻ to try again`)

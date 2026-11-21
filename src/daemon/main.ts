@@ -50,7 +50,7 @@ async function main() {
     bin: config.ompBin,
     log,
   })
-  const transcriber = config.sttEnabled ? new CodexTranscriber({ token: ompTokenSource(config.ompBin) }) : undefined
+  const transcriber = config.sttEnabled ? new CodexTranscriber({ token: ompTokenSource(config.ompBin), log }) : undefined
   let appUrl: string | null = null
   let menuTarget: string | null = null
   let hub: Hub | null = null

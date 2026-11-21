@@ -197,7 +197,8 @@ function harness(detail: Record<string, unknown>, routes: Record<string, unknown
     confirm: () => false,
     fetch: async (path: string, init?: { method?: string; body?: string | Blob; headers?: Record<string, string> }) => {
       fetched.push(path)
-      if (init?.method === 'POST') {
+      // Timing reports to the Mac (perf.log) are not what the tests are about.
+      if (init?.method === 'POST' && path !== '/api/perf') {
         posted.push(init.body instanceof Blob
           ? { path, body: await init.body.text(), type: init.headers?.['content-type'] }
           : { path, body: JSON.parse(init.body ?? 'null') })
