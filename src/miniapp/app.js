@@ -115,7 +115,7 @@ function perfNow() {
 }
 
 /** `body`: an object (sent as JSON) or a Blob (a recording, sent as is with its type). */
-async function api(path, body, timeoutMs = API_TIMEOUT_MS) {
+async function api(path, body, timeoutMs = API_TIMEOUT_MS, method) {
   // A dead tunnel can leave a request hanging with no error; time out so the user sees a failure instead of nothing.
   const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined
   const raw = typeof Blob !== 'undefined' && body instanceof Blob
@@ -124,7 +124,7 @@ async function api(path, body, timeoutMs = API_TIMEOUT_MS) {
   let res
   try {
     res = await fetch(path, {
-      method: body ? 'POST' : 'GET',
+      method: method || (body ? 'POST' : 'GET'),
       headers: { 'content-type': raw ? body.type || 'application/octet-stream' : 'application/json', 'x-telegram-init-data': initData },
       body: body ? raw ? body : JSON.stringify(body) : undefined,
       signal,
@@ -231,7 +231,36 @@ function homeCard(s) {
     h('span', { class: 'sub' }, homeSubtitle(s)),
     s.agentsRunning ? h('span', { class: 'agents-pill' }, h('i', { 'aria-hidden': 'true' }), `${s.agentsRunning} ${s.agentsRunning === 1 ? 'subagent' : 'subagents'} running`) : null,
     s.jobsRunning ? h('span', { class: 'jobs-pill' }, `⏳ ${jobsCount(s.jobsRunning)}`) : null)
+  if (s.status === 'offline') swipeAway(node, s.sessionId)
   return { node, signature: cardSignature(s) }
+}
+
+/**
+ * An offline session's card follows a leftward swipe; past a third of its width (or a flick) it slides out and the
+ * Mac forgets the session. The Mac also drops offline sessions by itself after 24 hours.
+ */
+function swipeAway(node, id) {
+  swipe(node, {
+    axis: 'x', sign: -1,
+    start: () => true,
+    move: d => {
+      node.style.transform = `translateX(${-d}px)`
+      node.style.opacity = String(Math.max(0.3, 1 - d / node.offsetWidth))
+    },
+    end: (d, v) => {
+      if (!(d > node.offsetWidth / 3 || (v > 0.5 && d > 40))) return snapBack([node])
+      hapticTap()
+      node.style.pointerEvents = 'none'
+      const gone = () => node.remove()
+      const out = animate(node, [{ transform: node.style.transform, opacity: node.style.opacity }, { transform: 'translateX(-110%)', opacity: 0 }], 180, EASE_IN, 'forwards')
+      out ? out.finished.then(gone, gone) : gone()
+      state.sessions = state.sessions.filter(x => x.sessionId !== id)
+      state.homeCards.delete(String(id))
+      api(`/api/sessions/${encodeURIComponent(id)}`, null, API_TIMEOUT_MS, 'DELETE')
+        .catch(e => toast(`✗ ${e.message}`))
+        .finally(() => refresh())
+    },
+  })
 }
 
 function buildList() {

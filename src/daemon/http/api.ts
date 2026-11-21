@@ -138,6 +138,9 @@ export function createHandler(deps: ApiDeps): (req: Request) => Promise<Response
     const sessionId = decodeURIComponent(m[1]!)
     const rec = deps.registry.get(sessionId)
     if (!rec) return json({ error: 'unknown session' }, 404)
+    if (req.method === 'DELETE' && !m[2]) {
+      return deps.registry.forget(sessionId) ? json({ ok: true }) : json({ error: 'only offline sessions can be removed' }, 409)
+    }
     if (req.method === 'GET' && !m[2]) {
       deps.registry.markViewed(sessionId)
       if (url.searchParams.has('since') && Number(url.searchParams.get('since')) === rec.rev) {

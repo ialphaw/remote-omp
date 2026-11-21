@@ -4,6 +4,8 @@ import { formatDuration, truncate } from './telegram/format'
 /** Only the newest tool calls keep their images, so a long session cannot pile up hundreds of megabytes. */
 const IMAGE_ITEMS_MAX = 30
 const FINISHED_SUBAGENTS_MAX = 20
+/** How long an offline session stays in the list (the phone can also swipe it away sooner). */
+export const OFFLINE_KEEP_MS = 24 * 60 * 60 * 1000
 
 function capImages(timeline: TimelineItem[]): void {
   let kept = 0
@@ -60,6 +62,8 @@ export interface SessionRecord {
   currentTool: string | null
   runStartedAt: number | null
   lastActivity: number
+  /** When it went offline; null while connected. Offline sessions are forgotten OFFLINE_KEEP_MS later. */
+  offlineSince: number | null
   rev: number
   lastSummary: string
   viewedAt: number
@@ -99,6 +103,7 @@ export class SessionRegistry {
       existing.model = info.model
       existing.thinking = info.thinking
       existing.connected = true
+      existing.offlineSince = null
       existing.running = false
       existing.currentTool = null
       existing.requests.clear()
@@ -124,6 +129,7 @@ export class SessionRegistry {
       currentTool: null,
       runStartedAt: null,
       lastActivity: this.now(),
+      offlineSince: null,
       timeline: [],
       seq: 0,
       subagents: new Map(),
@@ -145,6 +151,7 @@ export class SessionRegistry {
     const rec = this.sessions.get(sessionId)
     if (!rec) return undefined
     rec.connected = false
+    rec.offlineSince = this.now()
     rec.running = false
     rec.compacting = false
     rec.compactingSince = null
@@ -161,8 +168,18 @@ export class SessionRegistry {
     return this.sessions.get(sessionId)
   }
 
+  /** All sessions, newest activity first. Drops sessions offline for over OFFLINE_KEEP_MS. */
   list(): SessionRecord[] {
+    const now = this.now()
+    for (const [id, r] of this.sessions) if (r.offlineSince !== null && now - r.offlineSince > OFFLINE_KEEP_MS) this.sessions.delete(id)
     return [...this.sessions.values()].sort((a, b) => b.lastActivity - a.lastActivity)
+  }
+
+  /** Removes an offline session (swiped away on the phone). A live one stays: false. */
+  forget(sessionId: string): boolean {
+    const rec = this.sessions.get(sessionId)
+    if (!rec || rec.connected) return false
+    return this.sessions.delete(sessionId)
   }
 
   setSummary(sessionId: string, text: string): void {

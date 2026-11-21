@@ -86,6 +86,28 @@ describe('SessionRegistry', () => {
     expect(rec.jobs).toEqual([])
   })
 
+  test('offline sessions leave the list 24 h after going offline, or when swiped away; live ones stay', () => {
+    let now = 0
+    const r = new SessionRegistry(() => now)
+    r.connect(info)
+    r.connect({ ...info, sessionId: 's2' })
+    r.connect({ ...info, sessionId: 's3' })
+    expect(r.forget('s1')).toBe(false)
+    now = 1_000
+    r.disconnect('s1')
+    r.disconnect('s2')
+    expect(r.forget('s2')).toBe(true)
+    now = 1_000 + 24 * 3600_000
+    expect(r.list().map(s => s.info.sessionId).sort()).toEqual(['s1', 's3'])
+    // Back before the deadline: it is live again and stays.
+    r.connect(info)
+    now += 48 * 3600_000
+    expect(r.list().map(s => s.info.sessionId).sort()).toEqual(['s1', 's3'])
+    r.disconnect('s1')
+    now += 24 * 3600_000 + 1
+    expect(r.list().map(s => s.info.sessionId)).toEqual(['s3'])
+  })
+
   test('keeps every running subagent but only the 20 newest finished ones', () => {
     const r = new SessionRegistry()
     const rec = r.connect(info)

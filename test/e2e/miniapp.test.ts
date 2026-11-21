@@ -203,6 +203,26 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     expect(await phone.page.locator('.composer').count()).toBe(0)
   })
 
+  test('swipe left on an offline session removes it from the list; live sessions do not move', async () => {
+    fx.addSession('s9', 'Old Session', 2)
+    fx.registry.disconnect('s9')
+    await phone.page.reload()
+    await phone.page.waitForSelector('.sess-card:has-text("Old Session")')
+    const box = async (title: string) => (await phone.page.locator(`.sess-card:has-text("${title}")`).boundingBox())!
+    const live = await box('Atlas Desk')
+    await phone.swipe(live.x + live.width - 30, live.y + live.height / 2, live.x + 40, live.y + live.height / 2 + 4, 250)
+    await phone.settle()
+    expect(await phone.page.locator('.sess-card:has-text("Atlas Desk")').count()).toBe(1)
+    const old = await box('Old Session')
+    await phone.swipe(old.x + old.width - 30, old.y + old.height / 2, old.x + 40, old.y + old.height / 2 + 4, 250)
+    await phone.page.waitForSelector('.sess-card:has-text("Old Session")', { state: 'detached' })
+    expect(fx.registry.get('s9')).toBeUndefined()
+    // It stays gone after the next refresh, and nothing opened.
+    await phone.page.waitForTimeout(2800)
+    expect(await phone.page.locator('.sess-card:has-text("Old Session")').count()).toBe(0)
+    expect(await phone.page.locator('.composer').count()).toBe(0)
+  })
+
   test('swipe down on an open sheet closes it; a small pull springs back', async () => {
     await phone.openSession('Atlas Desk')
     await phone.tap('button.info')
