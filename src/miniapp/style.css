@@ -831,10 +831,10 @@ html.typing .top, html.typing .composer { background: rgb(255 255 255 / .94); }
 .bubble-thumb { width: 76px; height: 76px; object-fit: cover; border-radius: 10px; }
 .file-chip { padding: 3px 9px; border-radius: 10px; background: rgb(59 130 196 / .1); color: #2f6fb0; font-size: 13px; }
 
-/* More than one line: the text takes a full-width row on top, ⌄ + on the left and ↑ on the right below it. */
-.composer[data-lines=many] { flex-wrap: wrap; row-gap: 6px; }
-.composer[data-lines=many] textarea { order: -1; flex-basis: 100%; }
-.composer[data-lines=many] .send { margin-left: auto; }
+/* The message box: the text on a full-width row on top, ⌄ + on the left and 🎙/↑ on the right below it. */
+.composer { flex-wrap: wrap; row-gap: 6px; }
+.composer textarea { order: -1; flex-basis: 100%; }
+.composer .send { margin-left: auto; }
 /* 🎙 beside ↑ when only attachments wait to be sent. */
 .composer .mic-extra {
   display: grid;
@@ -858,5 +858,5 @@ html.typing .top, html.typing .composer { background: rgb(255 255 255 / .94); }
   -webkit-mask: var(--icon) center / contain no-repeat;
   mask: var(--icon) center / contain no-repeat;
 }
-.composer[data-lines=many] .mic-extra { margin-left: auto; }
-.composer[data-lines=many] .mic-extra:not([hidden]) + .send { margin-left: 0; }
+.composer .mic-extra { margin-left: auto; }
+.composer .mic-extra:not([hidden]) + .send { margin-left: 0; }

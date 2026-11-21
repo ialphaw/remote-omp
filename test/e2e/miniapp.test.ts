@@ -177,25 +177,26 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     expect(fx.commands).toEqual([['s2', { kind: 'prompt', text: 'dictated from the phone' }]])
   })
 
-  test('typing several lines gives the text the full width, buttons on a row below; sending puts them back beside it', async () => {
+  test('the message box: text on a full-width row on top, ⌄ + and ↑ on a row below, empty or with several lines', async () => {
     await phone.openSession('Atlas Desk')
     await phone.openKeyboard()
-    const row = () => phone.page.evaluate(() => {
-      const r = (s: string) => document.querySelector(s)!.getBoundingClientRect()
-      const t = r('.composer textarea'), plus = r('.composer .attach'), send = r('.composer .send'), box = r('.composer')
-      return { textLeft: Math.round(t.left - box.left), textWidth: Math.round(t.width), boxWidth: Math.round(box.width), plusBelow: plus.top >= t.bottom - 1, sendBelow: send.top >= t.bottom - 1 }
-    })
-    await phone.page.keyboard.type('one line')
-    expect((await row()).plusBelow).toBe(false)
-    await phone.page.keyboard.type('\n1- no\n2- yes\n3- yes')
-    const many = await row()
-    expect(many.plusBelow && many.sendBelow).toBe(true)
-    expect(many.textLeft).toBeLessThan(20)
-    expect(many.textWidth).toBeGreaterThan(many.boxWidth - 40)
+    const layout = async () => {
+      const box = await phone.page.evaluate(() => {
+        const r = (s: string) => document.querySelector(s)!.getBoundingClientRect()
+        const t = r('.composer textarea'), hide = r('.composer .kbd-hide'), plus = r('.composer .attach'), send = r('.composer .send'), box = r('.composer')
+        return { textLeft: t.left - box.left, textWidth: t.width, boxWidth: box.width, below: [hide, plus, send].every(b => b.top >= t.bottom - 1), sendRight: box.right - send.right }
+      })
+      expect(box.below).toBe(true)
+      expect(box.textLeft).toBeLessThan(20)
+      expect(box.textWidth).toBeGreaterThan(box.boxWidth - 40)
+      expect(box.sendRight).toBeLessThan(16)
+    }
+    await layout()
+    await phone.page.keyboard.type('1- no\n2- yes\n3- yes')
+    await layout()
     await phone.tap('.composer .send')
     await phone.page.waitForFunction(() => document.querySelector('textarea')!.value === '')
-    const after = await row()
-    expect(after.plusBelow || after.sendBelow).toBe(false)
+    await layout()
   })
 
   test('a long dictation opens the box to show its lines, like typed text', async () => {
