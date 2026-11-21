@@ -582,7 +582,7 @@ function sendPrompt() {
   const files = state.attachments
   if ((!text && !files.length) || elements.input.disabled) return
   elements.input.value = ''
-  elements.input.style.height = 'auto'
+  fitInput()
   state.composerDraft = ''
   state.attachments = []
   renderTray()
@@ -747,7 +747,7 @@ function takeComposerText() {
   const text = elements.input ? elements.input.value.trim() : ''
   if (text && elements.input) {
     elements.input.value = ''
-    elements.input.style.height = 'auto'
+    fitInput()
     state.composerDraft = ''
     syncSendButton()
   }
@@ -916,7 +916,15 @@ async function transcribe(audio) {
 function fitInput() {
   const input = elements.input
   if (!input) return
+  // One line: buttons beside the text. More: the text gets the full width on top, the buttons a row below it,
+  // so a few short lines are not squeezed next to ⌄ and +. Measured in the one-row layout first (same frame, no flash).
+  const composer = elements.composer
+  composer?.setAttribute('data-lines', 'one')
   input.style.height = 'auto'
+  if (composer && (input.scrollHeight || 32) > 40) {
+    composer.setAttribute('data-lines', 'many')
+    input.style.height = 'auto'
+  }
   input.style.height = `${Math.min(input.scrollHeight || 32, 120)}px`
 }
 
