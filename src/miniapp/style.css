@@ -835,3 +835,28 @@ html.typing .top, html.typing .composer { background: rgb(255 255 255 / .94); }
 .composer[data-lines=many] { flex-wrap: wrap; row-gap: 6px; }
 .composer[data-lines=many] textarea { order: -1; flex-basis: 100%; }
 .composer[data-lines=many] .send { margin-left: auto; }
+/* 🎙 beside ↑ when only attachments wait to be sent. */
+.composer .mic-extra {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(59 130 196 / .1);
+  color: #2f6fb0;
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z'/%3E%3C/svg%3E");
+}
+.composer .mic-extra[hidden], .composer.recording .mic-extra, .composer.transcribing .mic-extra { display: none; }
+.composer .mic-extra::before {
+  content: "";
+  width: 18px;
+  height: 18px;
+  background: currentColor;
+  -webkit-mask: var(--icon) center / contain no-repeat;
+  mask: var(--icon) center / contain no-repeat;
+}
+.composer[data-lines=many] .mic-extra { margin-left: auto; }
+.composer[data-lines=many] .mic-extra:not([hidden]) + .send { margin-left: 0; }

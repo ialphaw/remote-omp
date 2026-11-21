@@ -23,6 +23,7 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
   beforeEach(async () => {
     await phone?.close()
     fx.commands.length = 0
+    fx.transcribed.length = 0
     phone = await Phone.open(fx.url)
   })
   afterAll(() => phone?.close())
@@ -138,6 +139,27 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     const jpeg = readFileSync(cmd.files![0]!.path)
     expect(jpeg.subarray(0, 2).toString('hex')).toBe('ffd8')
     expect(jpeg.byteLength).toBeLessThan(png.byteLength)
+  })
+
+  test('with only a photo in the tray, 🎙 beside ↑ dictates the text that goes with it', async () => {
+    await phone.openSession('Docs Site')
+    const chooser = phone.page.waitForEvent('filechooser')
+    await phone.tap('.composer .attach')
+    await (await chooser).setFiles([{ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('n') }])
+    await phone.page.waitForSelector('.attach-tray .attach-item')
+    expect(await phone.page.getAttribute('.composer .send', 'aria-label')).toBe('Send')
+    expect(await phone.visible('.composer .mic-extra')).toBe(true)
+    await phone.tap('.composer .mic-extra')
+    await phone.page.waitForSelector('.composer.recording')
+    expect(await phone.visible('.composer .mic-extra')).toBe(false)
+    await phone.page.waitForTimeout(400)
+    await phone.tap('.composer .send')
+    await phone.page.waitForFunction(() => document.querySelector('textarea')!.value === 'dictated from the phone')
+    expect(await phone.visible('.composer .mic-extra')).toBe(false)
+    await phone.tap('.composer .send')
+    await phone.page.waitForSelector('.msg.user:not(.pending) .file-chip:has-text("notes.txt")')
+    const cmd = fx.commands.at(-1)![1]
+    expect(cmd.kind === 'prompt' && cmd.text.startsWith('dictated from the phone\n\n📎 Attached from the phone:')).toBe(true)
   })
 
   test('🎙 records, the Mac\'s text lands in the box, and ↑ sends it', async () => {

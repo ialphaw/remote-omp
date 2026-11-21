@@ -399,6 +399,11 @@ function buildSession() {
   const hideKeyboard = () => { if (document.activeElement === input) input.blur() }
   // One button: ↑ sends what is in the box; with the box empty it is 🎙 (talk instead of typing).
   const sendButton = tapButton({ class: 'send', 'aria-label': 'Send' }, () => composerAction(), '↑')
+  // With only photos/files in the tray ↑ sends them, so 🎙 moves beside it: talk the text that goes with them.
+  const micButton = tapButton({ class: 'mic-extra', hidden: true, 'aria-label': 'Talk instead of typing' }, () => {
+    elements.input.blur?.()
+    startDictation()
+  })
   // While recording: ✕ throws the recording away; the box shows a timer and how loud it hears you.
   const cancelButton = tapButton({ class: 'rec-cancel', 'aria-label': 'Cancel recording' }, () => stopDictation(true))
   // 📎 Photos, camera or files for the next message. The picker sits in the page (iOS opens it from a tap only).
@@ -429,7 +434,7 @@ function buildSession() {
     todoStrip,
     chips,
     tray,
-    h('div', { class: 'composer' }, hideButton, attachButton, cancelButton, input, recStatus, sendButton, picker))
+    h('div', { class: 'composer' }, hideButton, attachButton, cancelButton, input, recStatus, micButton, sendButton, picker))
   app.replaceChildren(header, scroller, dock)
   elements.jumpButton = jumpButton
   elements.atEnd = true
@@ -461,6 +466,7 @@ function buildSession() {
   elements.dock = dock
   elements.input = input
   elements.send = sendButton
+  elements.micExtra = micButton
   elements.composer = sendButton.parentNode
   elements.recStatus = recStatus
   elements.tray = tray
@@ -781,6 +787,9 @@ function syncSendButton() {
   }
   const disabled = Boolean(elements.offline) || mode === 'busy'
   if (button.disabled !== disabled) button.disabled = disabled
+  const mic = elements.micExtra
+  const showMic = mode === 'send' && !elements.input.value.trim() && !elements.offline
+  if (mic && mic.hidden === showMic) mic.hidden = !showMic
 }
 
 function composerAction() {
