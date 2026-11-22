@@ -1502,8 +1502,9 @@ function renameContent(d) {
     if (ack?.ok) setSheet(null)
   }
   input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); save() } })
-  // Cursor at the end, nothing selected: iOS drew the select-all with white handles on a white field.
-  setTimeout(() => { input.focus(); const end = input.value.length; input.setSelectionRange?.(end, end) }, 50)
+  // The whole name selected, so typing replaces it. Focused in the same tap (a microtask, once the sheet is in the
+  // page): iOS only opens the keyboard and shows the selection for focus that comes from a tap, not from a timer.
+  queueMicrotask(() => { input.focus(); input.setSelectionRange?.(0, input.value.length) })
   return [h('div', { class: 'field' }, input), h('div', { class: 'control-row' }, h('button', { class: 'action selected', onclick: save }, 'Save'))]
 }
 

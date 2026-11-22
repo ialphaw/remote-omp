@@ -157,6 +157,8 @@ export function createHandler(deps: ApiDeps): (req: Request) => Promise<Response
       const body = (await req.json().catch(() => null)) as { command?: { kind?: unknown; text?: unknown; attachments?: unknown } } | null
       const kind = body?.command?.kind
       if (typeof kind !== 'string' || !COMMAND_KINDS.has(kind)) return json({ error: 'invalid command' }, 400)
+      // Sessions started before rename existed answer it with nothing; say what to do instead of "failed".
+      if (kind === 'rename' && rec.stale) return json({ ok: false, error: 'restart this session on the Mac first (omp -r, then /remote on)' })
       const { attachments, ...command } = body!.command as Command & { attachments?: unknown }
       // Photos and files from the phone: saved here, their paths appended to the prompt, and passed to the session.
       if (command.kind === 'prompt' && attachments !== undefined) {

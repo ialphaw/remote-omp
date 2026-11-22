@@ -182,6 +182,10 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     await phone.tap('.session-name')
     await phone.page.waitForSelector('.sheet-panel:has-text("Rename session")')
     expect(await phone.page.inputValue('.rename-input')).toBe('Docs Site')
+    // Opens focused with the whole name selected: typing replaces it.
+    expect(await phone.page.evaluate(() => { const i = document.querySelector('.rename-input') as HTMLInputElement; return [document.activeElement === i, i.selectionStart, i.selectionEnd] })).toEqual([true, 0, 9])
+    await phone.page.keyboard.type('Typed over')
+    expect(await phone.page.inputValue('.rename-input')).toBe('Typed over')
     expect(await phone.page.evaluate(() => getComputedStyle(document.querySelector('.rename-input')!).fontSize)).toBe('16px')
     await phone.page.fill('.rename-input', '  Docs Site · weekly  ')
     await phone.tap('.sheet-panel .action.selected')
