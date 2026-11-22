@@ -240,6 +240,7 @@ export class SessionRegistry {
         rec.model = ev.model
         rec.thinking = ev.thinking
         rec.modes = ev.modes
+        if (ev.title) rec.info = { ...rec.info, title: ev.title }
         break
       case 'error':
         this.push(rec, { at: now, kind: 'notice', text: ev.message, isError: true })

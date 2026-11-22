@@ -70,4 +70,5 @@ export interface PiLike {
   setThinkingLevel(level: string): void
   getThinkingLevel(): string
   getSessionName?(): string | undefined
+  setSessionName?(name: string): Promise<void> | void
 }

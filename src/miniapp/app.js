@@ -349,7 +349,8 @@ function buildSession() {
   const header = h('header', { class: 'top session-top' },
     h('button', { class: 'back', onclick: back, 'aria-label': 'Back to sessions' }, '‹'),
     // Two lines so the title keeps the width: the name, then model and status.
-    h('div', { class: 'session-name' }, stateDot('idle'),
+    // Tap the name to rename the session.
+    h('div', { class: 'session-name', onclick: () => setSheet('rename') }, stateDot('idle'),
       h('span', { class: 'title-block' }, h('span', { class: 'title' }, 'Connecting…'), h('span', { class: 'status-line' }))),
     h('button', { class: 'info', onclick: () => setSheet('info'), 'aria-label': 'Session info' }, h('span', { class: 'ring-label' }, 'ⓘ')))
   // Scrolling the chat never closes the keyboard (only ⌄ does), so you can read back while typing. Touching the chat
@@ -1460,7 +1461,8 @@ function updateSheet(force = false) {
   if (!state.sheet || !state.detail) return
   ensureModels()
   const d = state.detail
-  const signature = JSON.stringify([
+  // The rename sheet holds what you are typing: it is not rebuilt when the session changes underneath.
+  const signature = state.sheet === 'rename' ? '"rename"' : JSON.stringify([
     state.sheet, d.model, d.thinking, d.modes, d.costUsd, d.tokens, d.contextWindow,
     d.contextPercent, d.cwd, d.todos, d.subagents, d.jobs, state.models, state.openSub,
   ])
@@ -1481,12 +1483,27 @@ function updateSheet(force = false) {
     animate(elements.sheetPanel, [{ opacity: 0, transform: 'translateY(40%)' }, { opacity: 1, transform: 'none' }], 300)
   }
   const head = h('div', { class: 'palette-head' },
-    h('strong', {}, { info: 'Session info', todos: 'Todo list', agents: 'Subagents', jobs: 'Background jobs' }[state.sheet] || 'Controls'),
+    h('strong', {}, { info: 'Session info', todos: 'Todo list', agents: 'Subagents', jobs: 'Background jobs', rename: 'Rename session' }[state.sheet] || 'Controls'),
     h('button', { class: 'close-sheet', onclick: () => setSheet(null), 'aria-label': 'Close' }, 'Close'))
-  const content = { info: infoContent, todos: todosContent, agents: agentsContent, jobs: jobsContent }[state.sheet] || commandContent
+  const content = { info: infoContent, todos: todosContent, agents: agentsContent, jobs: jobsContent, rename: renameContent }[state.sheet] || commandContent
   elements.sheetBody.replaceChildren(...content(d))
   // The grabber says it can be swiped down; Close stays for one tap.
   elements.sheetPanel.replaceChildren(h('div', { class: 'sheet-grabber', 'aria-hidden': 'true' }), head, elements.sheetBody)
+}
+
+/** A field with the current name; Save renames the OMP session (its TUI, its Telegram cards, this app). */
+function renameContent(d) {
+  const input = h('input', { type: 'text', class: 'rename-input', value: d.title || '', maxlength: '120', 'aria-label': 'Session name', enterkeyhint: 'done' })
+  const save = async () => {
+    const title = input.value.trim()
+    if (!title) return toast('Type a name first')
+    if (title === d.title) return setSheet(null)
+    const ack = await command({ kind: 'rename', title }, 'Renamed')
+    if (ack?.ok) setSheet(null)
+  }
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); save() } })
+  setTimeout(() => { input.focus(); input.select?.() }, 50)
+  return [h('div', { class: 'field' }, input), h('div', { class: 'control-row' }, h('button', { class: 'action selected', onclick: save }, 'Save'))]
 }
 
 function infoContent(d) {
@@ -1497,7 +1514,8 @@ function infoContent(d) {
   const nodes = [
     h('section', { class: 'info-section' },
       h('h3', {}, 'Session'),
-      kv('Model', d.model), kv('Thinking', d.thinking), kv('Modes', d.modes),
+      kv('Name', d.title), kv('Model', d.model), kv('Thinking', d.thinking), kv('Modes', d.modes),
+      h('button', { class: 'action', onclick: () => setSheet('rename') }, 'Rename'),
       kv('Cost', fmtCost(d.costUsd)),
       d.tokens == null ? null : kv('Tokens', `${fmtTokens(d.tokens)}${d.contextWindow == null ? '' : ` / ${fmtTokens(d.contextWindow)}`}`),
       kv('Folder', tilde(d.cwd)),

@@ -33,6 +33,8 @@ export interface Host {
   setMode(request: Record<string, unknown>): Promise<{ ok: boolean; message?: string }>
   resolvePlan(reviewId: string, choice: string, feedback?: string): boolean
   listModels(): string[]
+  /** Sets the OMP session's name (what the TUI and the session list show). */
+  rename(title: string): Promise<void>
   contextUsage(): Pick<Usage, 'contextPercent' | 'tokens' | 'contextWindow'>
   /** Entries of the session's current branch, oldest first (OMP `sessionManager.getBranch()`). */
   history(): unknown[]
@@ -380,12 +382,19 @@ export class RemoteController {
       case 'remote_off':
         this.host.remoteOff()
         return { ok: true }
+      case 'rename': {
+        const title = c.title.trim().slice(0, 120)
+        if (!title) return { ok: false, error: 'the name is empty' }
+        await this.host.rename(title)
+        this.emitState()
+        return { ok: true, data: { title } }
+      }
     }
   }
 
   emitState(): void {
     const s = this.host.sessionInfo()
-    this.event({ kind: 'state', model: s.model, thinking: s.thinking, modes: this.host.modes() })
+    this.event({ kind: 'state', model: s.model, thinking: s.thinking, modes: this.host.modes(), title: s.title })
   }
 
   onRunStart(): void {

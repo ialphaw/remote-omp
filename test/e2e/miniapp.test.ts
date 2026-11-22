@@ -177,6 +177,23 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     expect(fx.commands).toEqual([['s2', { kind: 'prompt', text: 'dictated from the phone' }]])
   })
 
+  test('tap the session name to rename it: the field has the current name, Save renames it everywhere', async () => {
+    await phone.openSession('Docs Site')
+    await phone.tap('.session-name')
+    await phone.page.waitForSelector('.sheet-panel:has-text("Rename session")')
+    expect(await phone.page.inputValue('.rename-input')).toBe('Docs Site')
+    expect(await phone.page.evaluate(() => getComputedStyle(document.querySelector('.rename-input')!).fontSize)).toBe('16px')
+    await phone.page.fill('.rename-input', '  Docs Site · weekly  ')
+    await phone.tap('.sheet-panel .action.selected')
+    await phone.page.waitForSelector('.sheet', { state: 'detached' })
+    expect(fx.commands.at(-1)).toEqual(['s2', { kind: 'rename', title: 'Docs Site · weekly' }])
+    await phone.page.waitForFunction(() => document.querySelector('.session-top .title')!.textContent === 'Docs Site · weekly')
+    await phone.tap('.back')
+    await phone.page.waitForSelector('.sess-card:has-text("Docs Site · weekly")')
+    // Other tests expect the original name.
+    fx.registry.applyEvent('s2', { kind: 'state', model: 'anthropic/claude-opus', thinking: 'low', modes: 'none', title: 'Docs Site' })
+  })
+
   test('the message box: text on a full-width row on top, ⌄ + and ↑ on a row below, empty or with several lines', async () => {
     await phone.openSession('Atlas Desk')
     await phone.openKeyboard()

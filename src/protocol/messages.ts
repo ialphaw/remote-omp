@@ -91,7 +91,7 @@ export type SessionEvent =
   | { kind: 'tool_end'; toolCallId: string; toolName: string; isError: boolean; output: string; images?: ToolImage[] }
   | { kind: 'todos'; phases: TodoPhase[] }
   | { kind: 'usage'; usage: Usage }
-  | { kind: 'state'; model: string; thinking: string; modes: string }
+  | { kind: 'state'; model: string; thinking: string; modes: string; /** The session's name; absent from older extensions. */ title?: string }
   | { kind: 'error'; message: string }
   | { kind: 'approval_waiting'; toolCallId: string; toolName: string }
   | { kind: 'approval_resolved'; toolCallId: string; approved: boolean }
@@ -141,9 +141,10 @@ export type Command =
   | { kind: 'resolve_plan'; requestId: string; choice: string; feedback?: string }
   | { kind: 'list_models' }
   | { kind: 'remote_off' }
+  | { kind: 'rename'; title: string }
 
 export const COMMAND_KINDS: ReadonlySet<string> = new Set([
-  'prompt', 'abort', 'set_model', 'set_thinking', 'compact', 'mode', 'answer_ask', 'resolve_plan', 'list_models', 'remote_off',
+  'prompt', 'abort', 'set_model', 'set_thinking', 'compact', 'mode', 'answer_ask', 'resolve_plan', 'list_models', 'remote_off', 'rename',
 ])
 
 export interface Ack {

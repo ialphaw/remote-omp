@@ -149,6 +149,11 @@ const host: Host = {
   },
   resolvePlan: (reviewId, choice, feedback) => need().c.resolvePlanReview(reviewId, choice, feedback ? { feedback } : undefined),
   listModels: () => need().c.models.list().map(modelId),
+  rename: async title => {
+    const { p } = need()
+    if (!p.setSessionName) throw new Error('this OMP cannot rename sessions')
+    await p.setSessionName(title)
+  },
   contextUsage: () => {
     const usage = need().c.getContextUsage?.()
     const tokens = typeof usage?.tokens === 'number' ? usage.tokens : undefined

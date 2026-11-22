@@ -5,8 +5,9 @@ import type { ExtToDaemon } from '../../src/protocol/messages'
 
 function fakeHost(overrides: Partial<Host> = {}) {
   const calls: unknown[][] = []
+  let title = 'jange'
   const host: Host = {
-    sessionInfo: () => ({ sessionId: 's1', title: 'jange', cwd: '/p/jange', model: 'anthropic/opus', thinking: 'high' }),
+    sessionInfo: () => ({ sessionId: 's1', title, cwd: '/p/jange', model: 'anthropic/opus', thinking: 'high' }),
     modes: () => 'none',
     isIdle: () => true,
     sendUserMessage: t => { calls.push(['sendUserMessage', t]) },
@@ -17,6 +18,7 @@ function fakeHost(overrides: Partial<Host> = {}) {
     setMode: async r => { calls.push(['setMode', r]); return { ok: true, message: 'plan on' } },
     resolvePlan: (id, c, f) => { calls.push(['resolvePlan', id, c, f]); return true },
     listModels: () => ['a/x', 'b/y'],
+    rename: async t => { calls.push(['rename', t]); title = t },
     contextUsage: () => ({ contextPercent: 42 }),
     history: () => [],
     sessionCost: () => 0,
@@ -35,6 +37,16 @@ const events = () => sent.flatMap(m => (m.type === 'event' ? [m.event] : []))
 beforeEach(() => { sent = [] })
 
 describe('commands', () => {
+  test('rename sets the OMP session name (trimmed) and reports the new title; an empty name is refused', async () => {
+    const { host, calls } = fakeHost()
+    const c = new RemoteController(host, send)
+    await c.handleCommand('c1', { kind: 'rename', title: '  Box AI review  ' })
+    await c.handleCommand('c2', { kind: 'rename', title: '   ' })
+    expect(calls).toEqual([['rename', 'Box AI review']])
+    expect(events()).toEqual([{ kind: 'state', model: 'anthropic/opus', thinking: 'high', modes: 'none', title: 'Box AI review' }])
+    expect(acks().map(a => a.type === 'ack' && a.ok)).toEqual([true, false])
+  })
+
   test('prompt sends a user message, reports steering state, and acks', async () => {
     const { host, calls } = fakeHost({ isIdle: () => false })
     const c = new RemoteController(host, send)
@@ -49,7 +61,7 @@ describe('commands', () => {
     const c = new RemoteController(host, send)
     await c.handleCommand('c2', { kind: 'set_model', spec: 'haiku' })
     expect(acks()[0]).toEqual({ type: 'ack', commandId: 'c2', ok: true, data: { model: 'anthropic/haiku' } })
-    expect(events()).toContainEqual({ kind: 'state', model: 'anthropic/opus', thinking: 'high', modes: 'none' })
+    expect(events()).toContainEqual({ kind: 'state', model: 'anthropic/opus', thinking: 'high', modes: 'none', title: 'jange' })
   })
 
   test('host errors become failed acks', async () => {

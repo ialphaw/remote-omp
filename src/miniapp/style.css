@@ -860,3 +860,5 @@ html.typing .top, html.typing .composer { background: rgb(255 255 255 / .94); }
 }
 .composer .mic-extra { margin-left: auto; }
 .composer .mic-extra:not([hidden]) + .send { margin-left: 0; }
+.session-name { cursor: pointer; }
+.rename-input { width: 100%; height: 42px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); font-size: 16px; }
