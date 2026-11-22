@@ -861,4 +861,7 @@ html.typing .top, html.typing .composer { background: rgb(255 255 255 / .94); }
 .composer .mic-extra { margin-left: auto; }
 .composer .mic-extra:not([hidden]) + .send { margin-left: 0; }
 .session-name { cursor: pointer; }
-.rename-input { width: 100%; height: 42px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); font-size: 16px; }
+.rename-input { width: 100%; height: 42px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); caret-color: var(--accent); accent-color: var(--accent); font-size: 16px; }
+.rename-input::selection { background: rgb(59 130 196 / .3); color: var(--ink); }
+.name-row { grid-template-columns: minmax(92px, 11ch) minmax(0, 1fr) auto; align-items: center; }
+.rename-btn { height: 30px; padding: 0 12px; font-size: 13px; }

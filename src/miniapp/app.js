@@ -1502,7 +1502,8 @@ function renameContent(d) {
     if (ack?.ok) setSheet(null)
   }
   input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); save() } })
-  setTimeout(() => { input.focus(); input.select?.() }, 50)
+  // Cursor at the end, nothing selected: iOS drew the select-all with white handles on a white field.
+  setTimeout(() => { input.focus(); const end = input.value.length; input.setSelectionRange?.(end, end) }, 50)
   return [h('div', { class: 'field' }, input), h('div', { class: 'control-row' }, h('button', { class: 'action selected', onclick: save }, 'Save'))]
 }
 
@@ -1514,8 +1515,9 @@ function infoContent(d) {
   const nodes = [
     h('section', { class: 'info-section' },
       h('h3', {}, 'Session'),
-      kv('Name', d.title), kv('Model', d.model), kv('Thinking', d.thinking), kv('Modes', d.modes),
-      h('button', { class: 'action', onclick: () => setSheet('rename') }, 'Rename'),
+      h('div', { class: 'kv name-row' }, h('span', { class: 'k' }, 'Name: '), h('span', {}, d.title),
+        h('button', { class: 'action rename-btn', onclick: () => setSheet('rename') }, 'Rename')),
+      kv('Model', d.model), kv('Thinking', d.thinking), kv('Modes', d.modes),
       kv('Cost', fmtCost(d.costUsd)),
       d.tokens == null ? null : kv('Tokens', `${fmtTokens(d.tokens)}${d.contextWindow == null ? '' : ` / ${fmtTokens(d.contextWindow)}`}`),
       kv('Folder', tilde(d.cwd)),
