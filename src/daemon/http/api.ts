@@ -5,6 +5,7 @@ import { statusOf, type SessionRecord, type SessionRegistry } from '../registry'
 import { needsYouText, redact } from '../telegram/format'
 import type { Transcriber } from '../stt'
 import { AttachmentError, saveAttachments } from '../uploads'
+import type { UsageSource } from '../usage'
 import { validateInitData } from './initData'
 
 export interface ApiDeps {
@@ -21,6 +22,8 @@ export interface ApiDeps {
   perfLog?: (line: string) => void
   /** Where photos and files sent with a prompt are saved (one folder per session). */
   uploadDir?: string
+  /** Claude/Codex/… subscription limits for the Usage screen. */
+  usage?: UsageSource
 }
 
 const STATIC: Record<string, { file: string; type: string }> = {
@@ -109,6 +112,16 @@ export function createHandler(deps: ApiDeps): (req: Request) => Promise<Response
 
     if (req.method === 'GET' && path === '/api/sessions') {
       return json({ target: deps.menuTarget(), sessions: deps.registry.list().map(summary) })
+    }
+    // The Usage screen: how much of each subscription's 5-hour and weekly limits is spent. 422 (not 5xx) on failure,
+    // so the reason survives the Cloudflare tunnel.
+    if (req.method === 'GET' && path === '/api/usage') {
+      if (!deps.usage) return json({ error: 'usage is off on the Mac' }, 501)
+      try {
+        return json(await deps.usage.report(url.searchParams.get('fresh') === '1'))
+      } catch (err) {
+        return json({ error: `could not read usage: ${err instanceof Error ? err.message : String(err)}` }, 422)
+      }
     }
     // 🎙 in the message box: the recording comes back as text for the box, to read over before sending.
     // Failures are 4xx/501: Cloudflare's tunnel swaps an origin 502/503 for its own page, losing the reason.

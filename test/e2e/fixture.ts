@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { createHandler } from '../../src/daemon/http/api'
 import { SessionRegistry } from '../../src/daemon/registry'
 import type { Transcriber } from '../../src/daemon/stt'
+import { buildUsage, type RawHistory, type RawLive, type UsageSource } from '../../src/daemon/usage'
 import { codeFingerprint } from '../../src/protocol/build'
 import type { Command } from '../../src/protocol/messages'
 import { sign } from '../daemon/http/sign'
@@ -30,6 +31,32 @@ export function startFixture() {
       return { text: speech.text }
     },
   }
+  /** OMP's usage report: Claude close to running out of its 5-hour limit, Codex fine, a second Claude turned off. */
+  const usageCalls: boolean[] = []
+  const HOUR = 3_600_000
+  const usageLive = (now: number): RawLive => ({
+    generatedAt: now,
+    reports: [
+      { provider: 'anthropic', fetchedAt: now, resetCredits: { availableCount: 2 }, metadata: { email: 'me@example.com', limitReached: false }, limits: [
+        { id: 'anthropic:5h', label: 'Claude 5 Hour', window: { label: '5 Hour', durationMs: 5 * HOUR, resetsAt: now + HOUR }, amount: { usedFraction: 0.82 }, status: 'ok' },
+        { id: 'anthropic:7d', label: 'Claude 7 Day', window: { label: '7 Day', durationMs: 168 * HOUR, resetsAt: now + 50 * HOUR }, amount: { usedFraction: 0.31 }, status: 'ok' },
+      ] },
+      { provider: 'openai-codex', fetchedAt: now, metadata: { email: 'me@example.com', planType: 'plus' }, limits: [
+        { id: 'openai-codex:secondary', label: '7 days', window: { label: '7 days', durationMs: 168 * HOUR, resetsAt: now + 100 * HOUR }, amount: { usedFraction: 0.2 }, status: 'ok' },
+      ] },
+    ],
+    disabledCredentials: [{ provider: 'anthropic', email: 'work@example.com', cause: 'manually disabled by user' }],
+  })
+  const usageHistory = (now: number): RawHistory => ({ entries: [
+    ...[30, 20, 10].map((ago, i) => ({ recordedAt: now - ago * HOUR, provider: 'anthropic', email: 'me@example.com', limitId: 'anthropic:7d', usedFraction: 0.1 * (i + 1), resetsAt: now + 50 * HOUR })),
+    { recordedAt: now - 2 * HOUR, provider: 'anthropic', email: 'work@example.com', limitId: 'anthropic:7d', windowLabel: '7 Day', usedFraction: 0.64, resetsAt: now + 20 * HOUR },
+  ] })
+  const usage: UsageSource = {
+    async report(fresh) {
+      usageCalls.push(fresh)
+      return buildUsage(usageLive(Date.now()), usageHistory(Date.now()))
+    },
+  }
   const handler = createHandler({
     registry,
     botToken: TOKEN,
@@ -38,6 +65,7 @@ export function startFixture() {
     menuTarget: () => null,
     transcriber,
     uploadDir,
+    usage,
     async sendCommand(sessionId, command) {
       commands.push([sessionId, command])
       // OMP echoes an accepted prompt back as the user's message.
@@ -85,6 +113,7 @@ export function startFixture() {
     transcribed,
     speech,
     uploadDir,
+    usageCalls,
     addSession,
     stop: () => {
       server.stop(true)

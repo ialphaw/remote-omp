@@ -6,6 +6,7 @@ import { Hub } from './hub'
 import { SessionRegistry } from './registry'
 import { startSocketServer } from './socketServer'
 import { CodexTranscriber, ompTokenSource } from './stt'
+import { ompUsage } from './usage'
 import { Summarizer } from './summarize'
 import { BotApi, TelegramError } from './telegram/api'
 import { TelegramFront } from './telegram/front'
@@ -103,6 +104,7 @@ async function main() {
       transcriber,
       perfLog: line => appendFileSync(join(remoteDir(), 'perf.log'), `${line}\n`, { mode: 0o600 }),
       uploadDir: join(remoteDir(), 'uploads'),
+      usage: ompUsage(config.ompBin),
     }),
   })
   log(`mini app on http://127.0.0.1:${http.port}`)

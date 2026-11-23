@@ -20,6 +20,7 @@ const state = {
   toolLoading: new Set(), stickToEnd: false, rev: null, pending: [], attachments: [],
   homeCards: new Map(), chatNodes: new Map(), chatSignatures: new Map(), chatOrder: [],
   requestSignature: null, sheetSignature: null,
+  usage: null, usageError: null, usageAt: 0, usageLoading: false, usageAnimated: false,
 }
 const elements = {}
 
@@ -272,6 +273,7 @@ function buildList() {
     h('span', { class: 'meta' }))
   const scroller = h('main', { class: 'scroller home-scroller' },
     h('div', { class: 'error-slot' }),
+    h('div', { class: 'usage-slot' }),
     h('div', { class: 'session-list' }))
   app.replaceChildren(header, scroller)
   elements.view = 'list'
@@ -280,11 +282,14 @@ function buildList() {
   elements.meta = header.children[1]
   elements.scroller = scroller
   elements.error = scroller.children[0]
-  elements.list = scroller.children[1]
+  elements.usageSlot = scroller.children[1]
+  elements.list = scroller.children[2]
+  elements.usageSignature = null
   elements.homeError = ''
   elements.homeEmpty = null
   state.homeCards = new Map()
   patchHome()
+  patchUsageStrip()
 }
 
 function patchHome() {
@@ -1773,13 +1778,13 @@ function render(direction = 0) {
   elements.sheetPanel = null
   elements.sheetBody = null
   state.sheet = null
-  state.view === 'list' ? buildList() : buildSession()
+  state.view === 'list' ? buildList() : state.view === 'usage' ? buildUsageScreen() : buildSession()
   if (direction) {
     const from = [{ opacity: 0, transform: `translateX(${direction * 28}px)` }, { opacity: 1, transform: 'none' }]
     for (const part of document.getElementById('app').children) animate(part, from, 280)
   }
   if (tg?.BackButton) {
-    if (state.view === 'session') tg.BackButton.show()
+    if (state.view !== 'list') tg.BackButton.show()
     else tg.BackButton.hide()
   }
 }
@@ -1787,6 +1792,7 @@ function render(direction = 0) {
 function patch() {
   if (elements.view !== state.view) return render()
   if (state.view === 'list') patchHome()
+  else if (state.view === 'usage') patchUsageScreen()
   else patchSession()
 }
 
@@ -1797,6 +1803,9 @@ function initialTarget(r) {
 }
 
 async function refresh() {
+  // Usage numbers change slowly and each read asks every provider: once a minute, on the list and the Usage screen.
+  if (state.view !== 'session' && Date.now() - state.usageAt > USAGE_EVERY_MS) loadUsage(false)
+  if (state.view === 'usage') return
   try {
     if (state.view === 'list') {
       const r = await api('/api/sessions')
@@ -1870,6 +1879,7 @@ function open(id) {
 }
 
 function back() {
+  const from = state.view
   state.view = 'list'
   state.sessionId = null
   state.detail = null
@@ -1883,8 +1893,219 @@ function back() {
   const t0 = perfNow()
   const tap = perf.sinceTap()
   render(-1)
-  perf.painted(t0, ms => perf.add({ k: 'back-screen', ms, tap }))
+  perf.painted(t0, ms => perf.add({ k: 'back-screen', ms, tap, from }))
   return refresh().then(() => perf.painted(t0, ms => perf.add({ k: 'back-list', ms, tap })))
+}
+
+// ── Usage: how much of each AI subscription (Claude, Codex, …) is spent ──────────────────────────────────────────
+
+const USAGE_EVERY_MS = 60_000
+
+function openUsage() {
+  state.view = 'usage'
+  state.usageAnimated = false
+  render(1)
+  // The list already loaded them, usually: show those at once, then fresh ones if they are over a minute old.
+  if (Date.now() - state.usageAt > USAGE_EVERY_MS) loadUsage(false)
+}
+
+/** `fresh`: the Mac asks the providers again instead of serving OMP's last numbers. */
+async function loadUsage(fresh) {
+  if (state.usageLoading) return
+  state.usageLoading = true
+  syncUsageBusy()
+  try {
+    state.usage = await api(`/api/usage${fresh ? '?fresh=1' : ''}`, null, 60_000)
+    state.usageError = null
+  } catch (e) {
+    state.usageError = e.message
+  } finally {
+    state.usageAt = Date.now()
+    state.usageLoading = false
+  }
+  if (fresh && tg?.HapticFeedback) tg.HapticFeedback.notificationOccurred(state.usageError ? 'error' : 'success')
+  if (elements.view === 'list') patchUsageStrip()
+  if (elements.view === 'usage') patchUsageScreen()
+  syncUsageBusy()
+}
+
+function syncUsageBusy() {
+  if (elements.usageRefresh) elements.usageRefresh.className = state.usageLoading ? 'usage-refresh busy' : 'usage-refresh'
+}
+
+const clamp01 = v => Math.max(0, Math.min(1, v))
+const pctText = used => used == null ? '–' : `${Math.round(used * 100)}%`
+
+/** "3h 12m", "45m", "2d 4h". */
+function span(ms) {
+  const m = Math.max(1, Math.round(ms / 60_000))
+  if (m < 60) return `${m}m`
+  const hours = Math.floor(m / 60)
+  if (hours < 48) return m % 60 ? `${hours}h ${m % 60}m` : `${hours}h`
+  return `${Math.floor(hours / 24)}d ${hours % 24}h`
+}
+
+const clock = (ms, withDay) => new Date(ms).toLocaleString([], { ...withDay ? { weekday: 'short' } : {}, hour: '2-digit', minute: '2-digit', hour12: false })
+
+/** Within a day: "resets in 3h 12m"; later: "resets Tue 14:00" (the phone's time). */
+function resetText(l, now) {
+  if (!l.resetsAt) return l.used === 0 ? 'not started' : ''
+  const left = l.resetsAt - now
+  if (left <= 0) return 'resetting'
+  return left < 24 * 3600_000 ? `resets in ${span(left)}` : `resets ${clock(l.resetsAt, true)}`
+}
+
+/**
+ * How the spending compares with time: `elapsed` is how far through the window you are (the line on the bar). If the
+ * rate so far would use it all before the reset, say when it runs out.
+ */
+function paceOf(l, now) {
+  if (l.used == null) return { tone: 'quiet', text: 'No current numbers', elapsed: null }
+  const timing = l.resetsAt && l.durationMs ? (() => {
+    const left = Math.max(0, l.resetsAt - now)
+    const gone = Math.max(0, l.durationMs - left)
+    return { left, gone, elapsed: clamp01(gone / l.durationMs) }
+  })() : null
+  const elapsed = timing ? timing.elapsed : null
+  if (l.used >= 1) return { tone: 'red', elapsed, text: timing ? `Limit reached, back in ${span(timing.left)}` : 'Limit reached' }
+  if (l.used === 0) return { tone: 'ok', elapsed, text: '' }
+  if (timing && timing.elapsed >= 0.1) {
+    const toFull = (1 - l.used) * timing.gone / l.used
+    if (toFull < timing.left) return { tone: 'amber', elapsed, text: `At this pace it runs out in ${span(toFull)}, ${span(timing.left - toFull)} before the reset` }
+  }
+  // On pace needs no words: the fill stops short of the time line.
+  return { tone: 'ok', elapsed, text: '' }
+}
+
+/** The limit that runs out first decides how the account is doing: the fullest one. */
+function bindingLimit(a) {
+  return a.limits.filter(l => l.used != null).sort((x, y) => y.used - x.used)[0] || null
+}
+
+function accountLabel(a, all) {
+  const twins = all.filter(b => b.provider === a.provider).length > 1
+  return twins && a.email ? `${a.name} · ${a.email.split('@')[0]}` : a.name
+}
+
+/** The provider's initials, as many letters as it takes to differ from the others: Claude "Cl", Codex "Co". */
+function usageMark(a, all) {
+  const others = [...new Set(all.map(b => b.name))].filter(n => n !== a.name)
+  let n = 1
+  while (n < a.name.length && others.some(o => o.slice(0, n).toLowerCase() === a.name.slice(0, n).toLowerCase())) n++
+  return h('span', { class: `u-mark p-${String(a.provider).replace(/[^a-z0-9-]/gi, '')}`, 'aria-hidden': 'true' }, a.name.slice(0, n))
+}
+
+/** Top of the session list: each active subscription's fullest limit; tap for the Usage screen. */
+function patchUsageStrip() {
+  const slot = elements.usageSlot
+  if (!slot) return
+  const now = Date.now()
+  const accounts = (state.usage?.accounts || []).filter(a => a.state === 'live' || a.state === 'limited')
+  const signature = JSON.stringify([accounts.map(a => [a.email, a.limits.map(l => [l.used, l.resetsAt])]), Math.floor(now / 60_000)])
+  if (signature === elements.usageSignature) return
+  elements.usageSignature = signature
+  if (!accounts.length) {
+    // Nothing until the first answer; after that a plain row, so the screen (and any error) stays one tap away.
+    if (state.usage || state.usageError) slot.replaceChildren(h('button', { class: 'usage-strip empty', onclick: openUsage }, h('span', { class: 'us-none' }, 'AI usage'), h('span', { class: 'us-go', 'aria-hidden': 'true' })))
+    else slot.replaceChildren()
+    return
+  }
+  const items = accounts.map(a => {
+    const l = bindingLimit(a)
+    const tone = a.state === 'limited' ? 'red' : l ? paceOf(l, now).tone : 'quiet'
+    return h('span', { class: `us-item t-${tone}` },
+      h('span', { class: 'us-name' }, accountLabel(a, accounts)),
+      h('span', { class: 'us-bar', style: `--used: ${clamp01(l?.used ?? 0)}` }, h('i')),
+      h('span', { class: 'us-pct' }, pctText(l?.used)))
+  })
+  slot.replaceChildren(h('button', { class: 'usage-strip', onclick: openUsage, 'aria-label': 'AI usage' }, h('span', { class: 'us-items' }, ...items), h('span', { class: 'us-go', 'aria-hidden': 'true' })))
+}
+
+function buildUsageScreen() {
+  const app = document.getElementById('app')
+  elements.composer = null
+  elements.send = null
+  elements.usageRefresh = h('button', { class: 'usage-refresh', onclick: () => loadUsage(true), 'aria-label': 'Refresh usage' }, h('i', { 'aria-hidden': 'true' }))
+  const meta = h('span', { class: 'meta' })
+  const header = h('header', { class: 'top usage-top' },
+    h('button', { class: 'back', onclick: back, 'aria-label': 'Back to sessions' }, '‹'),
+    h('span', { class: 'title-block' }, h('span', { class: 'brand' }, 'Usage'), meta),
+    elements.usageRefresh)
+  const scroller = h('main', { class: 'scroller usage-scroller' })
+  app.replaceChildren(header, scroller)
+  elements.view = 'usage'
+  elements.header = header
+  elements.meta = meta
+  elements.scroller = scroller
+  elements.usageScreenSignature = null
+  syncUsageBusy()
+  patchUsageScreen()
+}
+
+function patchUsageScreen() {
+  const now = Date.now()
+  const u = state.usage
+  const meta = u ? `Updated ${clock(u.generatedAt)}` : state.usageError ? 'Not loaded' : 'Loading…'
+  if (elements.meta.textContent !== meta) elements.meta.textContent = meta
+  const signature = JSON.stringify([u, state.usageError, Math.floor(now / 60_000)])
+  if (signature === elements.usageScreenSignature) return
+  elements.usageScreenSignature = signature
+  const parts = []
+  if (state.usageError) parts.push(h('div', { class: 'error-banner', role: 'alert' }, `Could not read usage: ${state.usageError}`))
+  if (!u) {
+    if (!state.usageError) parts.push(h('div', { class: 'u-loading' }, 'Asking Claude, Codex and the others…'))
+    elements.scroller.replaceChildren(...parts)
+    return
+  }
+  if (!u.accounts.length) parts.push(h('div', { class: 'empty' }, h('p', {}, 'No AI accounts are signed in to OMP.'), h('p', { class: 'cmd' }, h('span', { class: 'accent' }, '❯ '), 'omp login')))
+  for (const a of u.accounts) parts.push(usageCard(a, u.accounts, now))
+  if (u.accounts.length) parts.push(h('p', { class: 'u-legend' }, h('i', { 'aria-hidden': 'true' }), 'The line on each bar is how much of the window has gone by. Fill past it and the limit runs out before it resets.'))
+  elements.scroller.replaceChildren(...parts)
+  // Opening the screen: the bars fill up once, so you see where each one ends.
+  if (!state.usageAnimated) {
+    state.usageAnimated = true
+    for (const fill of elements.scroller.querySelectorAll?.('.u-fill') || []) animate(fill, [{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], 600)
+  }
+}
+
+function usageCard(a, all, now) {
+  const quiet = a.state === 'off' || a.state === 'stale'
+  const badge = a.state === 'off' ? h('span', { class: 'u-badge off' }, 'Turned off')
+    : a.state === 'limited' ? h('span', { class: 'u-badge red' }, 'Limit reached')
+    : a.savedResets ? h('span', { class: 'u-badge' }, `${a.savedResets} saved ${a.savedResets === 1 ? 'reset' : 'resets'}`) : null
+  return h('section', { class: `u-card s-${a.state}`, 'data-provider': a.provider },
+    h('div', { class: 'u-head' },
+      usageMark(a, all),
+      h('span', { class: 'u-id' },
+        // The email under the name tells two accounts of one provider apart.
+        h('span', { class: 'u-name' }, a.name, a.plan ? h('span', { class: 'u-plan' }, a.plan) : null),
+        a.email ? h('span', { class: 'u-email' }, a.email) : null),
+      badge),
+    quiet ? h('p', { class: 'u-note' }, a.state === 'off' ? `Turned off in OMP: ${a.note}.` : `${capitalize(a.note || 'no current numbers')}.`,
+      a.asOf ? ` Last numbers from ${clock(a.asOf, now - a.asOf > 12 * 3600_000)}.` : '') : null,
+    ...a.limits.map(l => usageLimit(l, now, quiet)),
+    a.limits.length ? null : h('p', { class: 'u-note' }, 'No limits reported.'))
+}
+
+const capitalize = s => String(s).charAt(0).toUpperCase() + String(s).slice(1)
+
+function usageLimit(l, now, quiet) {
+  const pace = quiet ? { tone: 'quiet', elapsed: null, text: '' } : paceOf(l, now)
+  const used = clamp01(l.used ?? 0)
+  const known = l.trend.filter(v => v != null).length
+  return h('div', { class: `u-limit t-${pace.tone}` },
+    h('div', { class: 'u-row' },
+      h('span', { class: 'u-lname' }, l.name),
+      h('span', { class: 'u-pct' }, pctText(l.used)),
+      h('span', { class: 'u-reset' }, quiet ? '' : resetText(l, now))),
+    h('div', { class: 'u-bar', role: 'meter', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(used * 100)), 'aria-label': `${l.name} used` },
+      h('i', { class: 'u-fill', style: `width: ${used * 100}%` }),
+      pace.elapsed == null ? null : h('i', { class: 'u-now', style: `left: ${pace.elapsed * 100}%` })),
+    // The recent past: one column per hour (5-hour limits, last day) or per four hours (weekly limits, last week).
+    known > 1 ? h('div', { class: 'u-trend', 'aria-label': `${l.name} over the last ${l.trendSpanMs > 86_400_000 ? '7 days' : '24 hours'}` },
+      ...l.trend.map(v => h('i', { class: v == null ? 'gap' : '', style: `--v: ${v == null ? 0 : clamp01(v)}` })),
+      h('span', { class: 'u-trend-label' }, l.trendSpanMs > 86_400_000 ? '7 days' : '24 h')) : null,
+    pace.text ? h('p', { class: 'u-pace' }, pace.text) : null)
 }
 
 if (tg?.BackButton) tg.BackButton.onClick(back)
@@ -1897,7 +2118,7 @@ if (tg?.BackButton) tg.BackButton.onClick(back)
 const appRoot = document.getElementById('app')
 if (appRoot) swipe(appRoot, {
   axis: 'x', sign: 1,
-  start: e => state.view === 'session' && !state.sheet && !dictation
+  start: e => (state.view === 'session' || state.view === 'usage') && !state.sheet && !dictation
     && !e.target.closest?.('textarea, input, pre, .md-table, .chips, .attach-tray, .sheet'),
   move: d => {
     for (const part of appRoot.children) {
@@ -1907,7 +2128,7 @@ if (appRoot) swipe(appRoot, {
   },
   end: (d, v) => {
     const parts = [...appRoot.children]
-    if (state.view !== 'session' || !(d > window.innerWidth / 3 || (v > 0.5 && d > 40))) return snapBack(parts)
+    if (state.view === 'list' || !(d > window.innerWidth / 3 || (v > 0.5 && d > 40))) return snapBack(parts)
     hapticTap()
     // The session slides the rest of the way out, then the list comes in.
     let done = false
