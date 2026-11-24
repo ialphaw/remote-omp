@@ -5,7 +5,7 @@ import { statusOf, type SessionRecord, type SessionRegistry } from '../registry'
 import { needsYouText, redact } from '../telegram/format'
 import type { Transcriber } from '../stt'
 import { AttachmentError, saveAttachments } from '../uploads'
-import type { UsageSource } from '../usage'
+import type { AccountSwitch, UsageSource } from '../usage'
 import { validateInitData } from './initData'
 
 export interface ApiDeps {
@@ -24,6 +24,8 @@ export interface ApiDeps {
   uploadDir?: string
   /** Claude/Codex/… subscription limits for the Usage screen. */
   usage?: UsageSource
+  /** Turns a Claude/Codex/… account on or off in OMP, from the Usage screen. */
+  accounts?: AccountSwitch
 }
 
 const STATIC: Record<string, { file: string; type: string }> = {
@@ -121,6 +123,20 @@ export function createHandler(deps: ApiDeps): (req: Request) => Promise<Response
         return json(await deps.usage.report(url.searchParams.get('fresh') === '1'))
       } catch (err) {
         return json({ error: `could not read usage: ${err instanceof Error ? err.message : String(err)}` }, 422)
+      }
+    }
+    // The Usage screen's switch: turn an account on or off in OMP, then answer with fresh numbers.
+    const account = path.match(/^\/api\/usage\/accounts\/(\d+)$/)
+    if (req.method === 'POST' && account) {
+      if (!deps.accounts || !deps.usage) return json({ ok: false, error: 'account switching is off on the Mac' }, 501)
+      const body = (await req.json().catch(() => null)) as { enabled?: unknown } | null
+      if (typeof body?.enabled !== 'boolean') return json({ ok: false, error: 'expected {enabled: true|false}' }, 400)
+      try {
+        const result = deps.accounts.setEnabled(Number(account[1]), body.enabled)
+        if (!result.ok) return json(result, 409)
+        return json({ ok: true, usage: await deps.usage.report(true) })
+      } catch (err) {
+        return json({ ok: false, error: `could not change the account: ${err instanceof Error ? err.message : String(err)}` }, 422)
       }
     }
     // 🎙 in the message box: the recording comes back as text for the box, to read over before sending.

@@ -33,19 +33,25 @@ export function startFixture() {
   }
   /** OMP's usage report: Claude close to running out of its 5-hour limit, Codex fine, a second Claude turned off. */
   const usageCalls: boolean[] = []
+  /** Accounts turned on/off from the phone; the work account starts off. */
+  const switches: [number, boolean][] = []
+  let workOn = false
   const HOUR = 3_600_000
   const usageLive = (now: number): RawLive => ({
     generatedAt: now,
     reports: [
-      { provider: 'anthropic', fetchedAt: now, resetCredits: { availableCount: 2 }, metadata: { email: 'me@example.com', limitReached: false }, limits: [
+      { provider: 'anthropic', fetchedAt: now, resetCredits: { availableCount: 2 }, metadata: { email: 'me@example.com', limitReached: false, credentialId: 18 }, limits: [
         { id: 'anthropic:5h', label: 'Claude 5 Hour', window: { label: '5 Hour', durationMs: 5 * HOUR, resetsAt: now + HOUR }, amount: { usedFraction: 0.82 }, status: 'ok' },
         { id: 'anthropic:7d', label: 'Claude 7 Day', window: { label: '7 Day', durationMs: 168 * HOUR, resetsAt: now + 50 * HOUR }, amount: { usedFraction: 0.31 }, status: 'ok' },
       ] },
-      { provider: 'openai-codex', fetchedAt: now, metadata: { email: 'me@example.com', planType: 'plus' }, limits: [
+      { provider: 'openai-codex', fetchedAt: now, metadata: { email: 'me@example.com', planType: 'plus', credentialId: 2 }, limits: [
         { id: 'openai-codex:secondary', label: '7 days', window: { label: '7 days', durationMs: 168 * HOUR, resetsAt: now + 100 * HOUR }, amount: { usedFraction: 0.2 }, status: 'ok' },
       ] },
+      ...workOn ? [{ provider: 'anthropic', fetchedAt: now, metadata: { email: 'work@example.com', credentialId: 17 }, limits: [
+        { id: 'anthropic:5h', label: 'Claude 5 Hour', window: { label: '5 Hour', durationMs: 5 * HOUR, resetsAt: null }, amount: { usedFraction: 0 }, status: 'ok' },
+      ] }] : [],
     ],
-    disabledCredentials: [{ provider: 'anthropic', email: 'work@example.com', cause: 'manually disabled by user' }],
+    disabledCredentials: workOn ? [] : [{ id: 17, provider: 'anthropic', email: 'work@example.com', cause: 'manually disabled by user' }],
   })
   const usageHistory = (now: number): RawHistory => ({ entries: [
     ...[30, 20, 10].map((ago, i) => ({ recordedAt: now - ago * HOUR, provider: 'anthropic', email: 'me@example.com', limitId: 'anthropic:7d', usedFraction: 0.1 * (i + 1), resetsAt: now + 50 * HOUR })),
@@ -66,6 +72,14 @@ export function startFixture() {
     transcriber,
     uploadDir,
     usage,
+    accounts: {
+      setEnabled(id, enabled) {
+        switches.push([id, enabled])
+        if (id !== 17) return { ok: false, error: 'only the work account switches in this test' }
+        workOn = enabled
+        return { ok: true }
+      },
+    },
     async sendCommand(sessionId, command) {
       commands.push([sessionId, command])
       // OMP echoes an accepted prompt back as the user's message.
@@ -80,6 +94,8 @@ export function startFixture() {
     initData: ${JSON.stringify(initData)}, initDataUnsafe: {}, ready() {}, expand() {}, disableVerticalSwipes() {},
     setHeaderColor() {}, setBackgroundColor() {}, setBottomBarColor() {}, onEvent() {},
     BackButton: { show() {}, hide() {}, onClick() {} }, HapticFeedback: { impactOccurred() {}, notificationOccurred() {} },
+    // Telegram's confirm popup: records the question and answers with window.__confirmAnswer (default yes).
+    showConfirm(message, done) { (window.__confirms = window.__confirms || []).push(message); done(window.__confirmAnswer ?? true) },
   } }`
   const server = Bun.serve({
     hostname: '127.0.0.1',
@@ -114,6 +130,7 @@ export function startFixture() {
     speech,
     uploadDir,
     usageCalls,
+    switches,
     addSession,
     stop: () => {
       server.stop(true)

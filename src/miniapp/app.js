@@ -20,7 +20,7 @@ const state = {
   toolLoading: new Set(), stickToEnd: false, rev: null, pending: [], attachments: [],
   homeCards: new Map(), chatNodes: new Map(), chatSignatures: new Map(), chatOrder: [],
   requestSignature: null, sheetSignature: null,
-  usage: null, usageError: null, usageAt: 0, usageLoading: false, usageAnimated: false,
+  usage: null, usageError: null, usageAt: 0, usageLoading: false, usageAnimated: false, usageSwitching: null,
 }
 const elements = {}
 
@@ -2047,7 +2047,7 @@ function patchUsageScreen() {
   const u = state.usage
   const meta = u ? `Updated ${clock(u.generatedAt)}` : state.usageError ? 'Not loaded' : 'Loading…'
   if (elements.meta.textContent !== meta) elements.meta.textContent = meta
-  const signature = JSON.stringify([u, state.usageError, Math.floor(now / 60_000)])
+  const signature = JSON.stringify([u, state.usageError, state.usageSwitching, Math.floor(now / 60_000)])
   if (signature === elements.usageScreenSignature) return
   elements.usageScreenSignature = signature
   const parts = []
@@ -2070,9 +2070,10 @@ function patchUsageScreen() {
 
 function usageCard(a, all, now) {
   const quiet = a.state === 'off' || a.state === 'stale'
-  const badge = a.state === 'off' ? h('span', { class: 'u-badge off' }, 'Turned off')
-    : a.state === 'limited' ? h('span', { class: 'u-badge red' }, 'Limit reached')
+  const badge = a.state === 'limited' ? h('span', { class: 'u-badge red' }, 'Limit reached')
     : a.savedResets ? h('span', { class: 'u-badge' }, `${a.savedResets} saved ${a.savedResets === 1 ? 'reset' : 'resets'}`) : null
+  const note = a.needsLogin ? `Its sign-in expired. On the Mac, run omp login ${a.provider}.`
+    : a.state === 'off' ? `Turned off: ${a.note}.` : quiet ? `${capitalize(a.note || 'no current numbers')}.` : null
   return h('section', { class: `u-card s-${a.state}`, 'data-provider': a.provider },
     h('div', { class: 'u-head' },
       usageMark(a, all),
@@ -2080,11 +2081,63 @@ function usageCard(a, all, now) {
         // The email under the name tells two accounts of one provider apart.
         h('span', { class: 'u-name' }, a.name, a.plan ? h('span', { class: 'u-plan' }, a.plan) : null),
         a.email ? h('span', { class: 'u-email' }, a.email) : null),
-      badge),
-    quiet ? h('p', { class: 'u-note' }, a.state === 'off' ? `Turned off in OMP: ${a.note}.` : `${capitalize(a.note || 'no current numbers')}.`,
-      a.asOf ? ` Last numbers from ${clock(a.asOf, now - a.asOf > 12 * 3600_000)}.` : '') : null,
+      accountSwitch(a, all)),
+    badge ? h('div', { class: 'u-tags' }, badge) : null,
+    note ? h('p', { class: 'u-note' }, note, a.asOf && quiet ? ` Last numbers from ${clock(a.asOf, now - a.asOf > 12 * 3600_000)}.` : '') : null,
     ...a.limits.map(l => usageLimit(l, now, quiet)),
     a.limits.length ? null : h('p', { class: 'u-note' }, 'No limits reported.'))
+}
+
+/** An iOS-style switch: on means OMP sessions may use this account. Flips at once, then waits for the Mac. */
+function accountSwitch(a, all) {
+  const busy = state.usageSwitching === a.id
+  const on = busy ? !a.enabled : a.enabled
+  const label = accountLabel(a, all)
+  return h('button', {
+    class: `u-switch${on ? ' on' : ''}${busy ? ' busy' : ''}`, role: 'switch', 'aria-checked': String(on),
+    'aria-label': `${label} turned ${on ? 'on' : 'off'}`,
+    disabled: a.id == null || (a.needsLogin && !a.enabled) || (state.usageSwitching != null && !busy),
+    onclick: e => toggleAccount(a, all, e.currentTarget),
+  }, h('i', { 'aria-hidden': 'true' }))
+}
+
+async function toggleAccount(a, all, button) {
+  if (state.usageSwitching != null || a.id == null) return
+  const enabled = !a.enabled
+  const label = accountLabel(a, all)
+  if (!enabled) {
+    const othersOn = all.some(b => b.provider === a.provider && b.enabled && b.id !== a.id)
+    const message = othersOn
+      ? `Turn off ${label} (${a.email})? OMP sessions stop using it until you turn it back on.`
+      : `Turn off ${label}? It is the only ${a.name} account turned on, so sessions on ${a.name} models stop working until you turn one back on.`
+    if (!await confirmAction(message)) return
+  }
+  hapticTap()
+  state.usageSwitching = a.id
+  // The tapped switch slides now (same node, so the CSS transition runs); the Mac's answer rebuilds the card after.
+  const show = on => { if (button) button.className = `u-switch${on ? ' on' : ''}${state.usageSwitching === a.id ? ' busy' : ''}` }
+  show(enabled)
+  let failed = false
+  try {
+    const r = await api(`/api/usage/accounts/${a.id}`, { enabled }, 60_000)
+    state.usage = r.usage
+    state.usageError = null
+    state.usageAt = Date.now()
+    toast(`${label} turned ${enabled ? 'on' : 'off'}`)
+    if (tg?.HapticFeedback) tg.HapticFeedback.notificationOccurred('success')
+  } catch (e) {
+    failed = true
+    toast(`✗ ${e.message}`)
+    if (tg?.HapticFeedback) tg.HapticFeedback.notificationOccurred('error')
+  } finally {
+    state.usageSwitching = null
+  }
+  // On failure the switch slides back before the card is rebuilt.
+  if (failed) {
+    show(a.enabled)
+    await new Promise(resolve => setTimeout(resolve, 240))
+  }
+  if (elements.view === 'usage') patchUsageScreen()
 }
 
 const capitalize = s => String(s).charAt(0).toUpperCase() + String(s).slice(1)

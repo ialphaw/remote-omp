@@ -357,7 +357,7 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     expect(await codex.locator('.u-mark').textContent()).toBe('Co')
     expect(await claude.locator('.u-mark').textContent()).toBe('Cl')
     const off = phone.page.locator('.u-card.s-off')
-    expect(await off.locator('.u-badge').textContent()).toBe('Turned off')
+    expect(await off.locator('.u-switch').getAttribute('aria-checked')).toBe('false')
     expect(await off.locator('.u-note').textContent()).toContain('manually disabled by user')
     expect(await off.locator('.u-pct').textContent()).toBe('64%')
     const calls = fx.usageCalls.length
@@ -366,5 +366,35 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     expect(fx.usageCalls.slice(calls)).toContain(true)
     await phone.tap('button.back')
     await phone.page.waitForSelector('.sess-card')
+  })
+
+  test('the switch on a Usage card turns an account on, and off again after a confirm naming it', async () => {
+    await phone.page.waitForSelector('.usage-strip')
+    await phone.tap('.usage-strip')
+    await phone.page.waitForSelector('.u-card.s-off')
+    // Turning on needs no confirm: it slides at once and the card comes back with the account's numbers.
+    await phone.tap('.u-card.s-off .u-switch')
+    await phone.page.waitForSelector('.u-card.s-off', { state: 'detached' })
+    expect(fx.switches).toEqual([[17, true]])
+    expect(await phone.page.evaluate(() => (window as unknown as { __confirms?: string[] }).__confirms)).toBeUndefined()
+    const work = phone.page.locator('.u-card:has-text("work@example.com")')
+    expect(await work.locator('.u-switch').getAttribute('aria-checked')).toBe('true')
+    expect(await phone.page.textContent('#toast')).toBe('Claude · work turned on')
+    // Turning off asks first; saying no changes nothing.
+    await phone.page.evaluate(() => { (window as unknown as { __confirmAnswer: boolean }).__confirmAnswer = false })
+    await phone.tap('.u-card:has-text("work@example.com") .u-switch')
+    await phone.page.waitForTimeout(200)
+    expect(fx.switches).toHaveLength(1)
+    expect(await phone.page.evaluate(() => (window as unknown as { __confirms: string[] }).__confirms)).toEqual([
+      'Turn off Claude · work (work@example.com)? OMP sessions stop using it until you turn it back on.',
+    ])
+    await phone.page.evaluate(() => { (window as unknown as { __confirmAnswer: boolean }).__confirmAnswer = true })
+    await phone.tap('.u-card:has-text("work@example.com") .u-switch')
+    await phone.page.waitForSelector('.u-card.s-off:has-text("work@example.com")')
+    expect(fx.switches).toEqual([[17, true], [17, false]])
+    // A switch the Mac refuses slides back and says why.
+    await phone.tap('.u-card[data-provider="openai-codex"] .u-switch')
+    await phone.page.waitForSelector('#toast:has-text("only the work account switches")')
+    expect(await phone.page.locator('.u-card[data-provider="openai-codex"] .u-switch').getAttribute('aria-checked')).toBe('true')
   })
 })

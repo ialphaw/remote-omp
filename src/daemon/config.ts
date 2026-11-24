@@ -14,6 +14,8 @@ export interface Config {
   ompBin: string
   /** 🎙 in the Mini App, transcribed through OMP's Codex (ChatGPT) login; REMOTE_OMP_STT=off switches it off. */
   sttEnabled: boolean
+  /** OMP's database holding its logins; the Usage screen turns accounts on and off there. */
+  ompAgentDb: string
 }
 
 function parseEnvFile(file: string): Record<string, string> {
@@ -51,5 +53,6 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     summaryEnabled: get('REMOTE_OMP_SUMMARY') !== 'off',
     ompBin: get('OMP_BIN') ?? Bun.which('omp', { PATH: searchPath }) ?? 'omp',
     sttEnabled: get('REMOTE_OMP_STT') !== 'off',
+    ompAgentDb: get('OMP_AGENT_DB') ?? join(home, '.omp', 'agent', 'agent.db'),
   }
 }

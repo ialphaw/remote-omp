@@ -1,7 +1,9 @@
 /**
  * Subscription usage (Claude, Codex, …) for the Mini App's Usage screen, read from `omp usage --json` and its hourly
- * history. Only what the screen shows leaves the Mac: no account, org or credential ids, no tokens.
+ * history, and turning an account on or off. Only what the screen shows leaves the Mac: no account or org ids, no
+ * tokens; an account is named by its row number in OMP's local credential table.
  */
+import { Database } from 'bun:sqlite'
 
 export interface UsageLimit {
   id: string
@@ -30,6 +32,12 @@ export interface UsageAccount {
   note: string | null
   /** When the numbers were measured (epoch ms). */
   asOf: number | null
+  /** OMP's credential row for the account (local to this Mac); null when OMP did not say. */
+  id: number | null
+  /** Turned on in OMP: its sessions may use it. */
+  enabled: boolean
+  /** Off because its sign-in expired: turning it on would not help, `omp login <provider>` does. */
+  needsLogin: boolean
   savedResets: number
   limits: UsageLimit[]
 }
@@ -56,10 +64,10 @@ interface RawReport {
   provider?: string
   fetchedAt?: number
   resetCredits?: { availableCount?: number }
-  metadata?: { email?: string; planType?: string | null; limitReached?: boolean }
+  metadata?: { email?: string; planType?: string | null; limitReached?: boolean; credentialId?: number }
   limits?: RawLimit[]
 }
-interface RawAccount { provider?: string; email?: string; cause?: string; disabledAtMs?: number }
+interface RawAccount { id?: number; provider?: string; email?: string; cause?: string; disabledAtMs?: number }
 export interface RawLive {
   generatedAt?: number
   reports?: RawReport[]
@@ -141,6 +149,7 @@ export function buildUsage(live: RawLive, history: RawHistory, now = Date.now())
       plan: r.metadata?.planType ? capitalize(r.metadata.planType) : null,
       state: limited ? 'limited' : 'live', note: null,
       asOf: r.fetchedAt ?? live.generatedAt ?? null,
+      id: r.metadata?.credentialId ?? null, enabled: true, needsLogin: false,
       savedResets: r.resetCredits?.availableCount ?? 0,
       limits,
     })
@@ -181,13 +190,51 @@ export function buildUsage(live: RawLive, history: RawHistory, now = Date.now())
     accounts.push({
       provider, name: providerName(provider), email, plan: null, state: a.state,
       note: a.state === 'off' ? a.cause ?? 'turned off in OMP' : 'no fresh numbers from the provider',
-      asOf, savedResets: 0, limits,
+      asOf, id: a.id ?? null, enabled: a.state !== 'off', needsLogin: a.state === 'off' && isExpiredLogin(a.cause),
+      savedResets: 0, limits,
     })
   }
   // Working accounts first, then by name: Claude before Codex, whatever order OMP lists them in.
   const rank = (a: UsageAccount) => a.state === 'live' || a.state === 'limited' ? 0 : a.state === 'stale' ? 1 : 2
   accounts.sort((x, y) => rank(x) - rank(y) || x.name.localeCompare(y.name) || (x.email ?? '').localeCompare(y.email ?? ''))
   return { generatedAt: live.generatedAt ?? now, accounts }
+}
+
+/** OMP turns an account off by itself when its refresh token is dead; only signing in again brings it back. */
+const isExpiredLogin = (cause: string | null | undefined) => /invalid_grant|refresh failed/i.test(cause ?? '')
+
+export type SwitchResult = { ok: true } | { ok: false; error: string }
+
+export interface AccountSwitch {
+  setEnabled(id: number, enabled: boolean): SwitchResult
+}
+
+/**
+ * Turns an account on or off in OMP's credential table (`~/.omp/agent/agent.db`): off sets `disabled_cause`
+ * ("manually disabled by user <date>"), on clears it. Global: every OMP session follows on its next request. Each
+ * update is guarded by the state it read, so a change OMP made meanwhile is not overwritten.
+ */
+export function ompAccounts(dbPath: string, today: () => Date = () => new Date()): AccountSwitch {
+  return {
+    setEnabled(id, enabled) {
+      const db = new Database(dbPath, { readwrite: true, create: false })
+      try {
+        db.run('PRAGMA busy_timeout = 3000')
+        const row = db.query('SELECT provider, disabled_cause AS cause FROM auth_credentials WHERE id = ?').get(id) as { provider: string; cause: string | null } | null
+        if (!row) return { ok: false, error: 'that account is no longer in OMP' }
+        if (enabled === (row.cause === null)) return { ok: true }
+        if (enabled && isExpiredLogin(row.cause)) return { ok: false, error: `its sign-in expired; run omp login ${row.provider} on the Mac` }
+        const d = today()
+        const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+        const changed = enabled
+          ? db.run('UPDATE auth_credentials SET disabled_cause = NULL, updated_at = unixepoch() WHERE id = ? AND disabled_cause = ?', [id, row.cause])
+          : db.run('UPDATE auth_credentials SET disabled_cause = ?, updated_at = unixepoch() WHERE id = ? AND disabled_cause IS NULL', [`manually disabled by user ${date}`, id])
+        return changed.changes === 1 ? { ok: true } : { ok: false, error: 'OMP changed this account just now; try again' }
+      } finally {
+        db.close()
+      }
+    },
+  }
 }
 
 type RunJson = (args: string[]) => Promise<unknown>

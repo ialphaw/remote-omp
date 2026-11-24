@@ -1,5 +1,9 @@
+import { Database } from 'bun:sqlite'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, test } from 'bun:test'
-import { buildUsage, ompUsage } from '../../src/daemon/usage'
+import { buildUsage, ompAccounts, ompUsage } from '../../src/daemon/usage'
 
 const HOUR = 3_600_000
 const NOW = 1_800_000_000_000
@@ -14,7 +18,7 @@ const live = {
       { id: 'anthropic:7d:fable', label: 'Claude 7 Day (Fable)', scope: { tier: 'fable' }, window: { label: '7 Day', durationMs: 168 * HOUR, resetsAt: NOW + 24 * HOUR }, amount: { usedFraction: 1 }, status: 'exhausted' },
     ] },
   ],
-  disabledCredentials: [{ provider: 'anthropic', email: 'Work@x.com', cause: 'manually disabled', accountId: 'acct-2' }],
+  disabledCredentials: [{ id: 17, provider: 'anthropic', email: 'Work@x.com', cause: 'manually disabled', accountId: 'acct-2' }],
 }
 const history = { entries: [
   { recordedAt: NOW - 30 * HOUR, provider: 'openai-codex', email: 'me@x.com', limitId: 'openai-codex:primary', usedFraction: 0.9 },
@@ -45,7 +49,7 @@ describe('buildUsage', () => {
 
   test('a turned-off account shows its last numbers; a window that reset since is unknown, not the old number', () => {
     const off = view.accounts[2]!
-    expect(off).toMatchObject({ email: 'Work@x.com', note: 'manually disabled', asOf: NOW - 2 * HOUR })
+    expect(off).toMatchObject({ email: 'Work@x.com', note: 'manually disabled', asOf: NOW - 2 * HOUR, id: 17, enabled: false, needsLogin: false })
     expect(off.limits.map(l => [l.name, l.used, l.resetsAt])).toEqual([['5-hour', null, null], ['Weekly', 0.64, NOW + 20 * HOUR]])
   })
 
@@ -74,5 +78,51 @@ describe('ompUsage', () => {
     now += 61_000
     await source.report(false)
     expect(calls).toHaveLength(7)
+  })
+})
+
+describe('ompAccounts', () => {
+  /** OMP's credential table and its change-revision trigger, which tells running OMP processes to reload logins. */
+  function credentialDb() {
+    const dir = mkdtempSync(join(tmpdir(), 'romp-auth-'))
+    const path = join(dir, 'agent.db')
+    const db = new Database(path)
+    db.run(`CREATE TABLE auth_credentials (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, credential_type TEXT NOT NULL, data TEXT NOT NULL,
+      disabled_cause TEXT DEFAULT NULL, identity_key TEXT, created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)`)
+    db.run('CREATE TABLE auth_change_revision (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL)')
+    db.run('INSERT INTO auth_change_revision VALUES (1, 0)')
+    db.run('CREATE TRIGGER bump AFTER UPDATE ON auth_credentials BEGIN UPDATE auth_change_revision SET revision = revision + 1 WHERE id = 1; END')
+    db.run(`INSERT INTO auth_credentials (id, provider, credential_type, data, disabled_cause) VALUES
+      (2, 'openai-codex', 'oauth', '{"access":"tok"}', NULL),
+      (17, 'anthropic', 'oauth', '{}', 'manually disabled by user 2026-11-23'),
+      (19, 'anthropic', 'oauth', '{}', 'oauth refresh failed: invalid_grant')`)
+    const read = () => ({
+      causes: Object.fromEntries((db.query('SELECT id, disabled_cause AS c FROM auth_credentials').all() as { id: number; c: string | null }[]).map(r => [r.id, r.c])),
+      revision: (db.query('SELECT revision FROM auth_change_revision').get() as { revision: number }).revision,
+    })
+    return { path, read, done: () => { db.close(); rmSync(dir, { recursive: true, force: true }) } }
+  }
+
+  test('off writes OMP\'s "manually disabled" cause, on clears it; running OMP sessions see the revision change', () => {
+    const t = credentialDb()
+    try {
+      const accounts = ompAccounts(t.path, () => new Date(2026, 10, 24))
+      expect(accounts.setEnabled(2, false)).toEqual({ ok: true })
+      expect(accounts.setEnabled(17, true)).toEqual({ ok: true })
+      expect(t.read()).toEqual({ causes: { 2: 'manually disabled by user 2026-11-24', 17: null, 19: 'oauth refresh failed: invalid_grant' }, revision: 2 })
+      // Already in that state: nothing written.
+      expect(accounts.setEnabled(17, true)).toEqual({ ok: true })
+      expect(t.read().revision).toBe(2)
+    } finally { t.done() }
+  })
+
+  test('an account whose sign-in expired is not turned on (it would only fail); an unknown one is refused', () => {
+    const t = credentialDb()
+    try {
+      const accounts = ompAccounts(t.path)
+      expect(accounts.setEnabled(19, true)).toEqual({ ok: false, error: 'its sign-in expired; run omp login anthropic on the Mac' })
+      expect(accounts.setEnabled(99, false)).toEqual({ ok: false, error: 'that account is no longer in OMP' })
+      expect(t.read().revision).toBe(0)
+    } finally { t.done() }
   })
 })
