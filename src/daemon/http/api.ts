@@ -132,9 +132,19 @@ export function createHandler(deps: ApiDeps): (req: Request) => Promise<Response
       const body = (await req.json().catch(() => null)) as { enabled?: unknown } | null
       if (typeof body?.enabled !== 'boolean') return json({ ok: false, error: 'expected {enabled: true|false}' }, 400)
       try {
-        const result = deps.accounts.setEnabled(Number(account[1]), body.enabled)
+        const id = Number(account[1])
+        const result = deps.accounts.setEnabled(id, body.enabled)
         if (!result.ok) return json(result, 409)
-        return json({ ok: true, usage: await deps.usage.report(true) })
+        // Turning on makes OMP refresh the login; a dead one fails and OMP turns the account off again a moment
+        // later. The first report can still show it on without numbers, so look once more before answering.
+        const find = (u: Awaited<ReturnType<UsageSource['report']>>) => u.accounts.find(a => a.id === id)
+        let usage = await deps.usage.report(true)
+        if (body.enabled && find(usage)?.state === 'stale') usage = await deps.usage.report(true)
+        const now = find(usage)
+        const warning = body.enabled && now && !now.enabled
+          ? now.needsLogin ? `its sign-in expired, so OMP turned it off again; run omp login ${now.provider} on the Mac` : `OMP turned it off again: ${now.note}`
+          : undefined
+        return json({ ok: true, usage, warning })
       } catch (err) {
         return json({ ok: false, error: `could not change the account: ${err instanceof Error ? err.message : String(err)}` }, 422)
       }

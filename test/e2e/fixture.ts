@@ -36,6 +36,7 @@ export function startFixture() {
   /** Accounts turned on/off from the phone; the work account starts off. */
   const switches: [number, boolean][] = []
   let workOn = false
+  let oldCause = 'manually disabled by user'
   const HOUR = 3_600_000
   const usageLive = (now: number): RawLive => ({
     generatedAt: now,
@@ -51,7 +52,10 @@ export function startFixture() {
         { id: 'anthropic:5h', label: 'Claude 5 Hour', window: { label: '5 Hour', durationMs: 5 * HOUR, resetsAt: null }, amount: { usedFraction: 0 }, status: 'ok' },
       ] }] : [],
     ],
-    disabledCredentials: workOn ? [] : [{ id: 17, provider: 'anthropic', email: 'work@example.com', cause: 'manually disabled by user' }],
+    disabledCredentials: [
+      ...workOn ? [] : [{ id: 17, provider: 'anthropic', email: 'work@example.com', cause: 'manually disabled by user' }],
+      { id: 21, provider: 'anthropic', email: 'old@example.com', cause: oldCause },
+    ],
   })
   const usageHistory = (now: number): RawHistory => ({ entries: [
     ...[30, 20, 10].map((ago, i) => ({ recordedAt: now - ago * HOUR, provider: 'anthropic', email: 'me@example.com', limitId: 'anthropic:7d', usedFraction: 0.1 * (i + 1), resetsAt: now + 50 * HOUR })),
@@ -75,6 +79,8 @@ export function startFixture() {
     accounts: {
       setEnabled(id, enabled) {
         switches.push([id, enabled])
+        // A login OMP finds dead when it is turned on: OMP switches it straight back off.
+        if (id === 21) { oldCause = 'oauth refresh failed: invalid_grant'; return { ok: true } }
         if (id !== 17) return { ok: false, error: 'only the work account switches in this test' }
         workOn = enabled
         return { ok: true }

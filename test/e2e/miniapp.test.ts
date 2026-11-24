@@ -356,7 +356,7 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     expect(await codex.locator('.u-pace').count()).toBe(0)
     expect(await codex.locator('.u-mark').textContent()).toBe('Co')
     expect(await claude.locator('.u-mark').textContent()).toBe('Cl')
-    const off = phone.page.locator('.u-card.s-off')
+    const off = phone.page.locator('.u-card.s-off:has-text("work@example.com")')
     expect(await off.locator('.u-switch').getAttribute('aria-checked')).toBe('false')
     expect(await off.locator('.u-note').textContent()).toContain('manually disabled by user')
     expect(await off.locator('.u-pct').textContent()).toBe('64%')
@@ -371,10 +371,10 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
   test('the switch on a Usage card turns an account on, and off again after a confirm naming it', async () => {
     await phone.page.waitForSelector('.usage-strip')
     await phone.tap('.usage-strip')
-    await phone.page.waitForSelector('.u-card.s-off')
+    await phone.page.waitForSelector('.u-card.s-off:has-text("work@example.com")')
     // Turning on needs no confirm: it slides at once and the card comes back with the account's numbers.
-    await phone.tap('.u-card.s-off .u-switch')
-    await phone.page.waitForSelector('.u-card.s-off', { state: 'detached' })
+    await phone.tap('.u-card.s-off:has-text("work@example.com") .u-switch')
+    await phone.page.waitForSelector('.u-card.s-off:has-text("work@example.com")', { state: 'detached' })
     expect(fx.switches).toEqual([[17, true]])
     expect(await phone.page.evaluate(() => (window as unknown as { __confirms?: string[] }).__confirms)).toBeUndefined()
     const work = phone.page.locator('.u-card:has-text("work@example.com")')
@@ -396,5 +396,13 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     await phone.tap('.u-card[data-provider="openai-codex"] .u-switch')
     await phone.page.waitForSelector('#toast:has-text("only the work account switches")')
     expect(await phone.page.locator('.u-card[data-provider="openai-codex"] .u-switch').getAttribute('aria-checked')).toBe('true')
+    // Turned on, but its login is dead and OMP turns it straight back off: it slides back, says why, and stays off.
+    await phone.tap('.u-card:has-text("old@example.com") .u-switch')
+    await phone.page.waitForSelector('#toast:has-text("its sign-in expired, so OMP turned it off again; run omp login anthropic on the Mac")')
+    // After the slide back, the card is rebuilt with the switch locked until you sign in again.
+    await phone.page.waitForSelector('.u-card:has-text("old@example.com") .u-switch:disabled')
+    const old = phone.page.locator('.u-card:has-text("old@example.com")')
+    expect(await old.locator('.u-switch').getAttribute('aria-checked')).toBe('false')
+    expect(await old.locator('.u-note').first().textContent()).toContain('Its sign-in expired. On the Mac, run omp login anthropic.')
   })
 })

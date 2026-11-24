@@ -2123,8 +2123,10 @@ async function toggleAccount(a, all, button) {
     state.usage = r.usage
     state.usageError = null
     state.usageAt = Date.now()
-    toast(`${label} turned ${enabled ? 'on' : 'off'}`)
-    if (tg?.HapticFeedback) tg.HapticFeedback.notificationOccurred('success')
+    toast(r.warning ? `✗ ${label}: ${r.warning}` : `${label} turned ${enabled ? 'on' : 'off'}`)
+    if (tg?.HapticFeedback) tg.HapticFeedback.notificationOccurred(r.warning ? 'error' : 'success')
+    // OMP turned it straight back off (an expired login): the switch slides back.
+    if (r.warning) failed = true
   } catch (e) {
     failed = true
     toast(`✗ ${e.message}`)
