@@ -4,6 +4,8 @@ import { formatDuration, truncate } from './telegram/format'
 /** Only the newest tool calls keep their images, so a long session cannot pile up hundreds of megabytes. */
 const IMAGE_ITEMS_MAX = 30
 const FINISHED_SUBAGENTS_MAX = 20
+/** Events that are the conversation itself: a prompt, a reply, a tool call, a turn starting or ending, an error. */
+const ACTIVITY = new Set<SessionEvent['kind']>(['run_start', 'user_message', 'assistant_message', 'tool_start', 'tool_end', 'turn_done', 'error', 'compaction', 'approval_waiting'])
 /** How long an offline session stays in the list (the phone can also swipe it away sooner). */
 export const OFFLINE_KEEP_MS = 24 * 60 * 60 * 1000
 
@@ -110,7 +112,7 @@ export class SessionRegistry {
       existing.approvals.clear()
       existing.subagents.clear()
       existing.jobs = []
-      existing.lastActivity = this.now()
+      // A reconnect is not activity: the history it resends says when the session last did something.
       this.bump(existing)
       return existing
     }
@@ -199,7 +201,9 @@ export class SessionRegistry {
     const rec = this.sessions.get(sessionId)
     if (!rec) return undefined
     const now = this.now()
-    rec.lastActivity = now
+    // Only the conversation counts as activity (it orders the session list and says "idle 5m"): status, usage,
+    // todo, subagent and running-job updates do not, nor a reconnect.
+    if (ACTIVITY.has(ev.kind)) rec.lastActivity = now
     switch (ev.kind) {
       case 'run_start':
         rec.running = true
@@ -277,6 +281,8 @@ export class SessionRegistry {
       case 'history':
         // Replace, not append: the extension resends the whole branch on every hello.
         rec.timeline = ev.items.slice(-this.timelineMax).map(i => ({ ...i, id: ++rec.seq }))
+        // The resent history carries OMP's own timestamps: the last one is when the session last did something.
+        rec.lastActivity = Math.max(0, ...ev.items.map(i => i.at || 0)) || rec.lastActivity
         capImages(rec.timeline)
         break
       case 'subagent': {
@@ -298,6 +304,7 @@ export class SessionRegistry {
         rec.jobs = ev.running
         for (const job of ev.finished) {
           this.push(rec, { at: now, kind: 'notice', text: jobResult(job), isError: job.status === 'failed', badge: job.status === 'failed' ? 'job-failed' : 'job-done' })
+          rec.lastActivity = now
         }
         break
     }

@@ -194,4 +194,28 @@ describe('SessionRegistry', () => {
     expect(r.list().map(x => x.info.sessionId)).toEqual(['s2', 's1'])
     expect(r.applyEvent('nope', { kind: 'user_message', text: 'x' })).toBeUndefined()
   })
+
+  test('last activity is the last exchange: a reconnect takes it from the resent history; status, usage, todos, subagents and running jobs do not move it', () => {
+    let now = 10_000
+    const r = new SessionRegistry(() => now)
+    const rec = r.connect(info)
+    r.applyEvent('s1', { kind: 'assistant_message', text: 'done' })
+    expect(rec.lastActivity).toBe(10_000)
+    now = 20_000
+    r.applyEvent('s1', { kind: 'state', model: 'a/opus', thinking: 'high', modes: 'none' })
+    r.applyEvent('s1', { kind: 'usage', usage: { costUsd: 1, contextPercent: 40 } })
+    r.applyEvent('s1', { kind: 'todos', phases: [] })
+    r.applyEvent('s1', { kind: 'jobs', running: [], finished: [] })
+    r.applyEvent('s1', { kind: 'subagent', agent: { id: 'A', name: 'task', parentId: 'Main', model: 'm', status: 'running', activity: '', intent: '', startedAt: now, endedAt: null } })
+    expect(rec.lastActivity).toBe(10_000)
+    // The daemon restarts or the session reconnects: the history's own timestamps decide, not the reconnect.
+    now = 90_000
+    r.disconnect('s1')
+    r.connect(info)
+    r.applyEvent('s1', { kind: 'history', reason: 'reconnect', items: [{ at: 4_000, kind: 'user', text: 'hi' }, { at: 7_000, kind: 'assistant', text: 'done' }] })
+    expect(rec.lastActivity).toBe(7_000)
+    now = 95_000
+    r.applyEvent('s1', { kind: 'user_message', text: 'next' })
+    expect(rec.lastActivity).toBe(95_000)
+  })
 })
