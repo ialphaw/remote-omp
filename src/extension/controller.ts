@@ -414,8 +414,14 @@ export class RemoteController {
     this.event({ kind: 'run_start', at: this.runStartedAt })
   }
 
+  /**
+   * What you type in the TUI, shown on the phone as your message. Not slash commands (`/btw`, `/rename`, `/compact`…):
+   * OMP runs those itself and they never join the conversation (a `/btw` answer stays in the TUI's side panel), so
+   * on the phone they were a message with no reply. A path such as `/Users/me/x` is still a message.
+   */
   onUserInput(text: string): void {
-    if (text.trim()) this.event({ kind: 'user_message', text })
+    if (!text.trim() || /^\/[a-z][\w:-]*(\s|$)/i.test(text.trim())) return
+    this.event({ kind: 'user_message', text })
   }
 
   onTurnEnd(message: AgentMessageLike | undefined): void {

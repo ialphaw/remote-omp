@@ -61,6 +61,17 @@ describe('commands', () => {
     expect(events()).toEqual([{ kind: 'state', model: 'anthropic/opus', thinking: 'high', modes: 'none', title: '📦 MCP: Payments MCP server' }])
   })
 
+  test('what you type in the TUI shows as your message, but not slash commands OMP runs itself (/btw, /rename)', () => {
+    const { host } = fakeHost()
+    const c = new RemoteController(host, send)
+    for (const text of ['/btw what is the ticket for PR 1057', '/rename Box', '/compact', '/skill:review now', 'fix /Users/me/app.ts', '/Users/me/notes.md looks wrong', '  '])
+      c.onUserInput(text)
+    expect(events()).toEqual([
+      { kind: 'user_message', text: 'fix /Users/me/app.ts' },
+      { kind: 'user_message', text: '/Users/me/notes.md looks wrong' },
+    ])
+  })
+
   test('prompt sends a user message, reports steering state, and acks', async () => {
     const { host, calls } = fakeHost({ isIdle: () => false })
     const c = new RemoteController(host, send)
