@@ -172,6 +172,18 @@ describe('turn events', () => {
     expect(done).toEqual({ kind: 'turn_done', summary: 'All done.', fullText: 'All done.', costUsd: 0.75, durationMs: 4000 })
     expect(events()).toContainEqual({ kind: 'usage', usage: { costUsd: 0.75, contextPercent: 42 } })
   })
+  test('a reply written to out:// mid-run is your answer as a message, not a write call; other writes stay tool calls', () => {
+    const { host } = fakeHost()
+    const c = new RemoteController(host, send)
+    c.onToolStart('w1', 'write', { path: 'out://reply', content: "  I don't need anything from you tonight.\n\n- D runs overnight  " })
+    c.onToolEnd('w1', 'write', false, { content: [{ type: 'text', text: 'Wrote out://reply' }] })
+    c.onToolStart('w2', 'write', { path: 'src/a.ts', content: 'x' })
+    c.onToolEnd('w2', 'write', false, { content: 'ok' })
+    expect(events().map(e => e.kind === 'assistant_message' ? e : e.kind)).toEqual([
+      { kind: 'assistant_message', text: "I don't need anything from you tonight.\n\n- D runs overnight" },
+      'tool_start', 'tool_end',
+    ])
+  })
   test('usage events include context token counts when available', () => {
     const { host } = fakeHost({
       contextUsage: () => ({ contextPercent: 40, tokens: 1024, contextWindow: 8192 }),

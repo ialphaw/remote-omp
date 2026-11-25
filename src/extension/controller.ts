@@ -99,6 +99,16 @@ function cap(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max)}\n… ${text.length - max} more characters on the Mac`
 }
 
+/**
+ * A reply the model gives without ending its turn: OMP agents answer a question asked mid-run by writing it to
+ * `out://…` (the TUI shows it as a message). On the phone it is a message too, not a `write` tool call.
+ */
+export function midRunReply(toolName: string, input: unknown): string | null {
+  if (toolName !== 'write' || !input || typeof input !== 'object') return null
+  const { path, content } = input as { path?: unknown; content?: unknown }
+  return typeof path === 'string' && path.startsWith('out://') && typeof content === 'string' && content.trim() ? content.trim() : null
+}
+
 /** The full call as you would read it in OMP: a shell command as-is, anything else as indented JSON (intent fields dropped). */
 export function toolDetail(input: unknown): string {
   if (!input || typeof input !== 'object') return ''
@@ -172,6 +182,11 @@ export function historyFromEntries(entries: unknown[], limit = HISTORY_MAX): His
       else if (block.type === 'toolCall' && 'name' in block && typeof block.name === 'string') {
         flush()
         const args = 'arguments' in block ? block.arguments : undefined
+        const reply = midRunReply(block.name, args)
+        if (reply) {
+          items.push({ at, kind: 'assistant', text: reply })
+          continue
+        }
         const item: HistoryItem = { at, kind: 'tool', text: `${block.name} ${summarizeToolArgs(args)}`.trim(), detail: toolDetail(args) }
         if ('id' in block && typeof block.id === 'string') {
           item.toolCallId = block.id
@@ -223,6 +238,8 @@ export class RemoteController {
   private jobsSignature = '[]'
   /** The session name last sent to the daemon. */
   private lastTitle: string | null = null
+  /** Tool calls that were mid-run replies (`write` to out://), shown as messages instead of tool rows. */
+  private replyCalls = new Set<string>()
 
   constructor(
     private readonly host: Host,
@@ -453,10 +470,18 @@ export class RemoteController {
   }
 
   onToolStart(toolCallId: string, toolName: string, input: unknown): void {
+    const reply = midRunReply(toolName, input)
+    if (reply) {
+      this.replyCalls.add(toolCallId)
+      this.event({ kind: 'assistant_message', text: reply })
+      return
+    }
     this.event({ kind: 'tool_start', toolCallId, toolName, summary: summarizeToolArgs(input), detail: toolDetail(input) })
   }
 
   onToolEnd(toolCallId: string, toolName: string, isError: boolean, result?: unknown): void {
+    // A mid-run reply is already on the phone as a message; only a failed one needs saying.
+    if (this.replyCalls.delete(toolCallId) && !isError) return
     const images = toolImages(result)
     this.event({ kind: 'tool_end', toolCallId, toolName, isError, output: toolOutput(result), ...(images.length ? { images } : {}) })
   }

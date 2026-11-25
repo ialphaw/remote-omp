@@ -29,6 +29,14 @@ describe('historyFromEntries', () => {
   test('tolerates malformed entries', () => {
     expect(historyFromEntries([null, 42, { type: 'message' }, { type: 'message', message: { role: 'user', content: 7 } }])).toEqual([])
   })
+
+  test('a mid-run reply written to out:// comes back as an assistant message', () => {
+    const entries = [
+      { type: 'message', timestamp: at('01'), message: { role: 'assistant', content: [{ type: 'toolCall', id: 'w1', name: 'write', arguments: { path: 'out://reply', content: 'Nothing needed tonight.' } }] } },
+      { type: 'message', timestamp: at('02'), message: { role: 'toolResult', toolCallId: 'w1', toolName: 'write', content: [{ type: 'text', text: 'Wrote out://reply' }] } },
+    ]
+    expect(historyFromEntries(entries)).toEqual([{ at: Date.parse(at('01')), kind: 'assistant', text: 'Nothing needed tonight.' }])
+  })
 })
 
 describe('tool bodies', () => {
