@@ -405,4 +405,29 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     expect(await old.locator('.u-switch').getAttribute('aria-checked')).toBe('false')
     expect(await old.locator('.u-note').first().textContent()).toContain('Its sign-in expired. On the Mac, run omp login anthropic.')
   })
+
+  test('with two Claude accounts and Codex, the usage row is three even tiles in one row, each saying whose it is', async () => {
+    const limit = (used: number) => ({ id: 'x:5h', name: '5-hour', durationMs: 5 * 3_600_000, used, resetsAt: Date.now() + 3_600_000, status: 'ok', trend: [], trendSpanMs: 86_400_000 })
+    const account = (provider: string, name: string, email: string, used: number) =>
+      ({ provider, name, email, plan: null, state: 'live', note: null, asOf: Date.now(), id: 1, enabled: true, needsLogin: false, savedResets: 0, limits: [limit(used)] })
+    const usage = { generatedAt: Date.now(), accounts: [
+      account('anthropic', 'Claude', 'alex@example.com', 0.07),
+      account('anthropic', 'Claude', 'sam@example.org', 0.25),
+      account('openai-codex', 'Codex', 'alex@example.com', 0.03),
+    ] }
+    await phone.page.route('**/api/usage', r => r.fulfill({ contentType: 'application/json', body: JSON.stringify(usage) }))
+    await phone.page.reload()
+    await phone.page.waitForSelector('.usage-strip .us-item')
+    const tiles = await phone.page.$$eval('.usage-strip .us-item', els => els.map(e => {
+      const r = e.getBoundingClientRect()
+      return { text: Array.from(e.children, c => c.textContent).filter(Boolean).join(' '), top: Math.round(r.top), width: Math.round(r.width), clipped: e.scrollWidth > e.clientWidth }
+    }))
+    expect(tiles.map(t => t.text)).toEqual(['Claude7% alex', 'Claude25% sam', 'Codex3%'])
+    expect(new Set(tiles.map(t => t.top)).size).toBe(1)
+    expect(Math.max(...tiles.map(t => t.width)) - Math.min(...tiles.map(t => t.width))).toBeLessThanOrEqual(1)
+    expect(tiles.some(t => t.clipped)).toBe(false)
+    // The bars line up across the row, Codex's too (it has no "whose" line).
+    expect(new Set(await phone.page.$$eval('.usage-strip .us-bar', els => els.map(e => Math.round(e.getBoundingClientRect().top)))).size).toBe(1)
+    await phone.page.unroute('**/api/usage')
+  })
 })

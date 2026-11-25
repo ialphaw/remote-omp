@@ -2010,13 +2010,18 @@ function patchUsageStrip() {
     else slot.replaceChildren()
     return
   }
+  // One even tile per account, so two or five accounts line up the same way: name (and whose, for a second account
+  // of the same provider), the fullest limit in big figures, and its bar.
   const items = accounts.map(a => {
     const l = bindingLimit(a)
     const tone = a.state === 'limited' ? 'red' : l ? paceOf(l, now).tone : 'quiet'
+    const twins = accounts.filter(b => b.provider === a.provider).length > 1
     return h('span', { class: `us-item t-${tone}` },
-      h('span', { class: 'us-name' }, accountLabel(a, accounts)),
-      h('span', { class: 'us-bar', style: `--used: ${clamp01(l?.used ?? 0)}` }, h('i')),
-      h('span', { class: 'us-pct' }, pctText(l?.used)))
+      h('span', { class: 'us-head' },
+        h('span', { class: 'us-name' }, a.name),
+        h('span', { class: 'us-pct' }, pctText(l?.used))),
+      twins && a.email ? h('span', { class: 'us-who' }, a.email.split('@')[0].split(/[._+-]/)[0]) : null,
+      h('span', { class: 'us-bar', style: `--used: ${clamp01(l?.used ?? 0)}` }, h('i')))
   })
   slot.replaceChildren(h('button', { class: 'usage-strip', onclick: openUsage, 'aria-label': 'AI usage' }, h('span', { class: 'us-items' }, ...items), h('span', { class: 'us-go', 'aria-hidden': 'true' })))
 }
