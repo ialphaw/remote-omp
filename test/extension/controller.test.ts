@@ -47,6 +47,20 @@ describe('commands', () => {
     expect(acks().map(a => a.type === 'ack' && a.ok)).toEqual([true, false])
   })
 
+  test('a rename on the Mac is sent on the next check, once; an unchanged name sends nothing', () => {
+    let title = 'jange'
+    const { host } = fakeHost({ sessionInfo: () => ({ sessionId: 's1', title, cwd: '/p/jange', model: 'anthropic/opus', thinking: 'high' }) })
+    const c = new RemoteController(host, send)
+    c.hello()
+    sent = []
+    c.syncTitle()
+    expect(events()).toEqual([])
+    title = '📦 MCP: Payments MCP server'
+    c.syncTitle()
+    c.syncTitle()
+    expect(events()).toEqual([{ kind: 'state', model: 'anthropic/opus', thinking: 'high', modes: 'none', title: '📦 MCP: Payments MCP server' }])
+  })
+
   test('prompt sends a user message, reports steering state, and acks', async () => {
     const { host, calls } = fakeHost({ isIdle: () => false })
     const c = new RemoteController(host, send)

@@ -205,9 +205,12 @@ function turnOn(c: CtxLike): string {
     },
     onState: state => c.ui.setStatus?.(STATUS_KEY, STATUS_TEXT[state]),
   })
-  // OMP has no event for a background job starting or ending, so the list is polled while remote is on.
+  // OMP has no event for a background job starting or ending, nor for a rename on the Mac, so both are polled
+  // while remote is on.
   const jobsTimer = setInterval(() => {
-    if (remote?.bridge.connected) remote.ctl.syncJobs()
+    if (!remote?.bridge.connected) return
+    remote.ctl.syncJobs()
+    remote.ctl.syncTitle()
   }, JOBS_POLL_MS)
   jobsTimer.unref?.()
   remote = { ctl, bridge, stopJobs: () => clearInterval(jobsTimer) }

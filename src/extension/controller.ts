@@ -221,6 +221,8 @@ export class RemoteController {
   private jobsRunning = new Map<string, JobInfo>()
   /** The daemon starts each session with no jobs, so an empty list never needs sending. */
   private jobsSignature = '[]'
+  /** The session name last sent to the daemon. */
+  private lastTitle: string | null = null
 
   constructor(
     private readonly host: Host,
@@ -394,7 +396,16 @@ export class RemoteController {
 
   emitState(): void {
     const s = this.host.sessionInfo()
+    this.lastTitle = s.title
     this.event({ kind: 'state', model: s.model, thinking: s.thinking, modes: this.host.modes(), title: s.title })
+  }
+
+  /**
+   * A rename on the Mac (OMP's /rename, or its automatic title) reaches extensions as no event, so the name is
+   * checked on the same timer as the jobs and sent when it changed.
+   */
+  syncTitle(): void {
+    if (this.host.sessionInfo().title !== this.lastTitle) this.emitState()
   }
 
   onRunStart(): void {
