@@ -88,8 +88,12 @@ export function startFixture() {
     },
     async sendCommand(sessionId, command) {
       commands.push([sessionId, command])
-      // OMP echoes an accepted prompt back as the user's message.
-      if (command.kind === 'prompt') registry.applyEvent(sessionId, { kind: 'user_message', text: command.text })
+      // OMP echoes an accepted prompt back as the user's message; a busy agent queues it until it reads it.
+      if (command.kind === 'prompt') {
+        const rec = registry.get(sessionId)
+        if (rec?.running) registry.applyEvent(sessionId, { kind: 'queue', items: [...rec.queued, command.text] })
+        else registry.applyEvent(sessionId, { kind: 'user_message', text: command.text })
+      }
       // OMP renames the session and the extension reports the new name.
       if (command.kind === 'rename') registry.applyEvent(sessionId, { kind: 'state', model: 'anthropic/claude-opus', thinking: 'low', modes: 'none', title: command.title })
       return { ok: true }

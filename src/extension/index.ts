@@ -122,6 +122,7 @@ const host: Host = {
     return active.join(',') || 'none'
   },
   isIdle: () => need().c.isIdle(),
+  hasPendingMessages: () => need().c.hasPendingMessages?.() ?? false,
   // Models without image input get the paths only (in the text), not image blocks they would reject.
   sendUserMessage: (text, files) => {
     const { c, p } = need()
@@ -211,6 +212,7 @@ function turnOn(c: CtxLike): string {
     if (!remote?.bridge.connected) return
     remote.ctl.syncJobs()
     remote.ctl.syncTitle()
+    remote.ctl.settleQueue()
   }, JOBS_POLL_MS)
   jobsTimer.unref?.()
   remote = { ctl, bridge, stopJobs: () => clearInterval(jobsTimer) }
@@ -272,6 +274,10 @@ export default function remoteOmp(pi: PiLike) {
   pi.on('input', (e, c) => {
     if (e?.source === 'interactive' && typeof e.text === 'string') main(c)?.onUserInput(e.text)
     return undefined
+  })
+  // A user message joined the conversation: a queued one (sent while the agent worked) has now been read.
+  pi.on('message_end', (e, c) => {
+    main(c)?.onMessageEnd(e?.message)
   })
   pi.on('agent_start', (_e, c) => {
     main(c)?.onRunStart()

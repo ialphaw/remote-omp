@@ -121,6 +121,9 @@ button { cursor: pointer; }
 .msg.user.failed .bubble { border-color: #f0c9c3; }
 .msg-status { margin-top: 3px; color: var(--muted); font-size: 11.5px; }
 .msg.user.failed .msg-status { color: var(--red); }
+/* Sent while the agent worked; it has not read it yet (OMP's queue). Joins the chat when the agent takes it. */
+.msg.user.queued .bubble { border-style: dashed; border-color: var(--amber); opacity: .8; }
+.msg.user.queued .msg-status { color: var(--amber); }
 .bubble {
   max-width: 88%;
   padding: 9px 13px;

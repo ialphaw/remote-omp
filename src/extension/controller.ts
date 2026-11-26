@@ -23,6 +23,8 @@ export interface Host {
   sessionInfo(): SessionInfo
   modes(): string
   isIdle(): boolean
+  /** Whether OMP still holds queued messages the agent has not taken (`ctx.hasPendingMessages()`). */
+  hasPendingMessages(): boolean
   /** `files`: what the phone attached (saved by the daemon); images go to the model inline when it can see them. */
   sendUserMessage(text: string, files?: PromptFile[]): void
   abort(): void
@@ -240,6 +242,11 @@ export class RemoteController {
   private lastTitle: string | null = null
   /** Tool calls that were mid-run replies (`write` to out://), shown as messages instead of tool rows. */
   private replyCalls = new Set<string>()
+  /**
+   * Messages sent while the agent was busy (from the phone or typed in the TUI) that it has not read yet, oldest
+   * first. OMP queues them; each joins the conversation (a user `message_end`) when the agent takes it.
+   */
+  private queued: string[] = []
 
   constructor(
     private readonly host: Host,
@@ -265,6 +272,8 @@ export class RemoteController {
     // The daemon starts a (re)connected session with no jobs, so only a non-empty list needs sending.
     this.jobsSignature = '[]'
     this.syncJobs()
+    // Same for the queue: messages typed while it was disconnected still wait.
+    if (this.queued.length) this.event({ kind: 'queue', items: [...this.queued] })
   }
 
   /**
@@ -352,10 +361,10 @@ export class RemoteController {
   private async run(c: Command): Promise<Ack> {
     switch (c.kind) {
       case 'prompt': {
-        const steered = !this.host.isIdle()
+        const busy = !this.host.isIdle()
         this.host.sendUserMessage(c.text, c.files)
-        this.event({ kind: 'user_message', text: c.text })
-        return { ok: true, data: { steered } }
+        this.userMessage(c.text, busy)
+        return { ok: true, data: { steered: busy, queued: busy } }
       }
       case 'abort':
         this.host.abort()
@@ -438,7 +447,46 @@ export class RemoteController {
    */
   onUserInput(text: string): void {
     if (!text.trim() || /^\/[a-z][\w:-]*(\s|$)/i.test(text.trim())) return
-    this.event({ kind: 'user_message', text })
+    this.userMessage(text, !this.host.isIdle())
+  }
+
+  /**
+   * A message you sent. While the agent works, OMP queues it and the agent reads it later (a steer at its next step,
+   * a TUI follow-up when the run ends), so it waits on the phone as "queued" until it joins the conversation.
+   */
+  private userMessage(text: string, busy: boolean): void {
+    if (!busy) {
+      this.event({ kind: 'user_message', text })
+      return
+    }
+    this.queued.push(text)
+    this.event({ kind: 'queue', items: [...this.queued] })
+  }
+
+  /**
+   * A user message joined the conversation (OMP `message_end`): when it is a queued one, the agent has now read it,
+   * so it moves from the queue into the chat at this point. Others (the prompt that started the run, an expanded
+   * skill) are already shown or never were.
+   */
+  onMessageEnd(message: AgentMessageLike | undefined): void {
+    if (message?.role !== 'user' || !this.queued.length) return
+    const text = textOf(message.content).trim()
+    const n = this.queued.findIndex(q => q.trim() === text)
+    if (n < 0) return
+    const [taken] = this.queued.splice(n, 1)
+    this.event({ kind: 'user_message', text: taken! })
+    this.event({ kind: 'queue', items: [...this.queued] })
+  }
+
+  /**
+   * Queued messages the agent will never read: the run stopped first (Esc, or abort from the phone) and OMP holds
+   * none, since it puts them back in the TUI's input box. Checked when a run ends and on the jobs timer.
+   */
+  settleQueue(): void {
+    if (!this.queued.length || !this.host.isIdle() || this.host.hasPendingMessages()) return
+    const unsent = this.queued
+    this.queued = []
+    this.event({ kind: 'queue', items: [], unsent })
   }
 
   onTurnEnd(message: AgentMessageLike | undefined): void {
@@ -466,6 +514,7 @@ export class RemoteController {
     const summary = fullText.length > SUMMARY_MAX ? `${fullText.slice(0, SUMMARY_MAX - 3)}...` : fullText
     // A job started in this turn must be known before the "finished" card goes out, so the card can mention it.
     this.syncJobs()
+    this.settleQueue()
     this.event({ kind: 'turn_done', summary, fullText, costUsd: this.runCost, durationMs })
   }
 

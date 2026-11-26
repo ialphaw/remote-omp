@@ -10,6 +10,7 @@ function fakeHost(overrides: Partial<Host> = {}) {
     sessionInfo: () => ({ sessionId: 's1', title, cwd: '/p/jange', model: 'anthropic/opus', thinking: 'high' }),
     modes: () => 'none',
     isIdle: () => true,
+    hasPendingMessages: () => false,
     sendUserMessage: t => { calls.push(['sendUserMessage', t]) },
     abort: () => { calls.push(['abort']) },
     setModel: async s => { calls.push(['setModel', s]); return 'anthropic/haiku' },
@@ -72,13 +73,48 @@ describe('commands', () => {
     ])
   })
 
-  test('prompt sends a user message, reports steering state, and acks', async () => {
-    const { host, calls } = fakeHost({ isIdle: () => false })
+  test('a prompt while the agent is idle shows at once; while it works it waits queued until the agent reads it', async () => {
+    let idle = true
+    const { host, calls } = fakeHost({ isIdle: () => idle })
     const c = new RemoteController(host, send)
+    await c.handleCommand('c0', { kind: 'prompt', text: 'start' })
+    idle = false
     await c.handleCommand('c1', { kind: 'prompt', text: 'fix it' })
-    expect(calls).toEqual([['sendUserMessage', 'fix it']])
-    expect(events()).toEqual([{ kind: 'user_message', text: 'fix it' }])
-    expect(acks()).toEqual([{ type: 'ack', commandId: 'c1', ok: true, data: { steered: true } }])
+    c.onUserInput('and the tests')
+    expect(calls).toEqual([['sendUserMessage', 'start'], ['sendUserMessage', 'fix it']])
+    expect(acks()).toEqual([
+      { type: 'ack', commandId: 'c0', ok: true, data: { steered: false, queued: false } },
+      { type: 'ack', commandId: 'c1', ok: true, data: { steered: true, queued: true } },
+    ])
+    expect(events()).toEqual([
+      { kind: 'user_message', text: 'start' },
+      { kind: 'queue', items: ['fix it'] },
+      { kind: 'queue', items: ['fix it', 'and the tests'] },
+    ])
+    sent = []
+    // The run's own prompt and a tool result are not queued messages; the second queued one is read first.
+    c.onMessageEnd({ role: 'user', content: 'start' })
+    c.onMessageEnd({ role: 'toolResult', content: 'and the tests' })
+    c.onMessageEnd({ role: 'user', content: [{ type: 'text', text: 'and the tests' }] })
+    expect(events()).toEqual([{ kind: 'user_message', text: 'and the tests' }, { kind: 'queue', items: ['fix it'] }])
+  })
+
+  test('queued messages the agent never read (the run stopped) are reported unsent, but not while OMP still holds them', () => {
+    let idle = false
+    let pending = true
+    const { host } = fakeHost({ isIdle: () => idle, hasPendingMessages: () => pending })
+    const c = new RemoteController(host, send)
+    c.onUserInput('wait for me')
+    c.hello()
+    expect(events().filter(e => e.kind === 'queue')).toEqual([{ kind: 'queue', items: ['wait for me'] }, { kind: 'queue', items: ['wait for me'] }])
+    sent = []
+    idle = true
+    c.settleQueue()
+    expect(events()).toEqual([])
+    pending = false
+    c.onAgentEnd([])
+    c.settleQueue()
+    expect(events().filter(e => e.kind === 'queue')).toEqual([{ kind: 'queue', items: [], unsent: ['wait for me'] }])
   })
 
   test('set_model reports the resolved id and emits state', async () => {

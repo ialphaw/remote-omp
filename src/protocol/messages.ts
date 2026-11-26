@@ -86,6 +86,11 @@ export type HistoryReason = 'remote_on' | 'switch' | 'reconnect'
 export type SessionEvent =
   | { kind: 'run_start'; at: number }
   | { kind: 'user_message'; text: string }
+  /**
+   * Your messages the agent has not read yet (sent while it worked), oldest first; the whole list each time.
+   * `unsent`: ones dropped because the run stopped before the agent took them.
+   */
+  | { kind: 'queue'; items: string[]; unsent?: string[] }
   | { kind: 'assistant_message'; text: string }
   | { kind: 'tool_start'; toolCallId: string; toolName: string; summary: string; detail: string }
   | { kind: 'tool_end'; toolCallId: string; toolName: string; isError: boolean; output: string; images?: ToolImage[] }

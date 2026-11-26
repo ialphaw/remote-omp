@@ -464,4 +464,36 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     await phone.page.waitForSelector('.md-img-missing')
     expect(await phone.page.textContent('.md-img-missing')).toBe('🖼 old: not found on the Mac')
   })
+
+  test('a message sent while the agent works waits "Queued" after the chat until the agent reads it, then joins the chat', async () => {
+    fx.registry.connect({ sessionId: 's9', title: 'Queue', cwd: '/work/queue', model: 'anthropic/claude-opus', thinking: 'low' })
+    for (let n = 1; n <= 4; n++) fx.registry.applyEvent('s9', { kind: 'assistant_message', text: `Reply ${n}` })
+    fx.registry.applyEvent('s9', { kind: 'run_start', at: Date.now() })
+    fx.registry.applyEvent('s9', { kind: 'tool_start', toolCallId: 't1', toolName: 'bash', summary: 'sleep 60', detail: '' })
+    await phone.page.reload()
+    await phone.openSession('Queue')
+    await phone.openKeyboard()
+    await phone.page.keyboard.type('also check the logs')
+    await phone.tap('.composer .send')
+    // Typed on the Mac while it works: queued too.
+    fx.registry.applyEvent('s9', { kind: 'queue', items: ['also check the logs', 'and the metrics'] })
+    await phone.page.waitForFunction(() => document.querySelectorAll('.msg.user.queued').length === 2)
+    const order = () => phone.page.$$eval('.chat > .msg', els => els.map(e => e.className.replace('msg ', '') + ':' + (e.querySelector('.bubble')?.textContent ?? e.textContent)))
+    expect((await order()).slice(-3)).toEqual(['user queued:also check the logs', 'user queued:and the metrics', 'live:$ bash sleep 60'])
+    expect(await phone.page.locator('.msg.user.pending').count()).toBe(0)
+    expect(await phone.page.textContent('.msg.user.queued .msg-status')).toBe('Queued · the agent has not read it yet')
+
+    // The agent reads the first at its next step: it joins the chat there; the other still waits.
+    fx.registry.applyEvent('s9', { kind: 'tool_end', toolCallId: 't1', toolName: 'bash', isError: false, output: '' })
+    fx.registry.applyEvent('s9', { kind: 'user_message', text: 'also check the logs' })
+    fx.registry.applyEvent('s9', { kind: 'queue', items: ['and the metrics'] })
+    fx.registry.applyEvent('s9', { kind: 'assistant_message', text: 'Logs are clean.' })
+    await phone.page.waitForFunction(() => document.querySelectorAll('.msg.user.queued').length === 1)
+    expect((await order()).slice(-4)).toEqual(['user:also check the logs', 'agent:Logs are clean.', 'user queued:and the metrics', 'live:Thinking…'])
+
+    // The run is stopped before the agent reads it: it leaves the queue with a note.
+    fx.registry.applyEvent('s9', { kind: 'queue', items: [], unsent: ['and the metrics'] })
+    await phone.page.waitForFunction(() => document.querySelectorAll('.msg.user.queued').length === 0)
+    expect(await phone.page.textContent('.msg.note.error')).toBe('Not sent: the run stopped before the agent read “and the metrics”')
+  })
 })

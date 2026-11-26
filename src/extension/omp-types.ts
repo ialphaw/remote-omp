@@ -28,6 +28,8 @@ export interface CtxLike {
   }
   models: { list(): ModelLike[]; current(): ModelLike | undefined; resolve(spec: string): ModelLike | undefined }
   isIdle(): boolean
+  /** Messages queued while the agent works that it has not taken yet. */
+  hasPendingMessages?(): boolean
   abort(): void
   compact(focus?: string): unknown
   getContextUsage?(): { percent?: number; tokens?: number; contextWindow?: number } | undefined

@@ -17,7 +17,7 @@ const state = {
   view: 'list', sessionId: null, sessions: [], detail: null, sheet: null, models: null,
   modelLoading: false, error: null, targetApplied: false, openSub: null,
   composerDraft: '', askDraftRequestId: null, openTools: new Set(), toolBodies: new Map(),
-  toolLoading: new Set(), stickToEnd: false, rev: null, pending: [], attachments: [],
+  toolLoading: new Set(), stickToEnd: false, rev: null, pending: [], queued: [], attachments: [],
   homeCards: new Map(), chatNodes: new Map(), chatSignatures: new Map(), chatOrder: [],
   requestSignature: null, sheetSignature: null,
   usage: null, usageError: null, usageAt: 0, usageLoading: false, usageAnimated: false, usageSwitching: null,
@@ -612,6 +612,7 @@ function sentAs(p, text) {
 }
 
 const userCount = (d, p) => (d?.timeline || []).filter(i => i.kind === 'user' && sentAs(p, i.text)).length
+const queuedCount = (d, p) => (d?.queued || []).filter(text => sentAs(p, text)).length
 
 /**
  * The prompt shows at once as a "Sending…" bubble: the Mac takes a second or two to confirm it. The bubble goes away
@@ -622,6 +623,7 @@ async function deliverPrompt(text, files = []) {
   const status = h('span', { class: 'msg-status' }, state.detail?.status === 'working' ? 'Steering…' : 'Sending…')
   const pending = { text, files, node: h('div', { class: 'msg user pending' }, h('div', { class: 'bubble' }, text || null, attachmentPreview(files)), status) }
   pending.before = userCount(state.detail, pending)
+  pending.queuedBefore = queuedCount(state.detail, pending)
   state.pending.push(pending)
   placePending()
   animate(pending.node, FADE_UP, 240)
@@ -645,15 +647,49 @@ function dropPending(p) {
   state.pending = state.pending.filter(x => x !== p)
 }
 
-/** Pending bubbles stay last in the chat (above the live line); ones whose real message arrived are removed. */
+/**
+ * Pending bubbles stay last in the chat (above the live line); ones whose real message arrived, in the chat or in
+ * the queue, are removed.
+ */
 function placePending() {
   if (!elements.chat) return
   for (const p of [...state.pending]) {
-    if (!p.failed && userCount(state.detail, p) > p.before) { dropPending(p); continue }
+    if (!p.failed && (userCount(state.detail, p) > p.before || queuedCount(state.detail, p) > p.queuedBefore)) { dropPending(p); continue }
     const anchor = elements.liveNode && elements.liveNode.parentNode === elements.chat ? elements.liveNode : null
     if (p.node.nextSibling !== anchor || p.node.parentNode !== elements.chat) elements.chat.insertBefore(p.node, anchor)
   }
   if (state.pending.length && elements.chatEmpty.parentNode === elements.chat) elements.chatEmpty.remove()
+}
+
+/**
+ * Messages sent while the agent worked (from here or typed on the Mac) that it has not read yet, as OMP queues them:
+ * after the conversation, marked "Queued". When the agent takes one it joins the chat where it read it.
+ */
+function placeQueued(d) {
+  if (!elements.chat) return false
+  const left = state.queued
+  let changed = false
+  state.queued = (d.queued || []).map(text => {
+    const n = left.findIndex(q => q.text === text)
+    if (n >= 0) return left.splice(n, 1)[0]
+    const node = h('div', { class: 'msg user queued' }, userBubble(text), h('span', { class: 'msg-status' }, 'Queued · the agent has not read it yet'))
+    // Your own prompt's "Sending…" bubble already rose into place; this takes its spot.
+    if (!state.pending.some(p => sentAs(p, text))) animate(node, FADE_UP, 240)
+    changed = true
+    return { text, node }
+  })
+  for (const q of left) {
+    q.node.remove()
+    changed = true
+  }
+  const firstPending = state.pending.find(p => p.node.parentNode === elements.chat)?.node
+  let anchor = firstPending || (elements.liveNode && elements.liveNode.parentNode === elements.chat ? elements.liveNode : null)
+  for (const q of [...state.queued].reverse()) {
+    if (q.node.nextSibling !== anchor || q.node.parentNode !== elements.chat) elements.chat.insertBefore(q.node, anchor)
+    anchor = q.node
+  }
+  if (state.queued.length && elements.chatEmpty.parentNode === elements.chat) elements.chatEmpty.remove()
+  return changed
 }
 
 const ATTACH_MAX_FILES = 10
@@ -1189,8 +1225,10 @@ function patchChat(d) {
   // The conversation fades in once when it first arrives, instead of popping in after "Connecting…".
   if (first && entries.length) animate(elements.chat, FADE_IN, 220)
   const live = patchLive(d)
+  // The queue first: a prompt that just got queued keeps its place as its "Sending…" bubble goes.
+  const queued = placeQueued(d)
   placePending()
-  return live || changed
+  return live || changed || queued
 }
 
 /** The "what is happening now" line under the chat. Returns true when a line appeared or disappeared. */
@@ -1977,6 +2015,7 @@ function open(id) {
   state.composerDraft = ''
   state.askDraftRequestId = null
   state.pending = []
+  state.queued = []
   state.attachments = []
   state.sheet = null
   state.stickToEnd = true
@@ -2001,6 +2040,7 @@ function back() {
   state.composerDraft = ''
   state.askDraftRequestId = null
   state.pending = []
+  state.queued = []
   state.attachments = []
   state.stickToEnd = false
   const t0 = perfNow()

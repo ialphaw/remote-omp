@@ -129,6 +129,8 @@ async function detail(r: SessionRecord) {
     requests,
     subagents: [...r.subagents.values()].map(s => ({ ...s, timeline: s.timeline.map(redact) })),
     jobs: r.jobs,
+    /** Messages sent while the agent worked that it has not read yet; the chat shows them as queued. */
+    queued: r.queued.map(redact),
   }
 }
 

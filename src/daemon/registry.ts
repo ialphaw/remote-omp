@@ -5,7 +5,7 @@ import { formatDuration, truncate } from './telegram/format'
 const IMAGE_ITEMS_MAX = 30
 const FINISHED_SUBAGENTS_MAX = 20
 /** Events that are the conversation itself: a prompt, a reply, a tool call, a turn starting or ending, an error. */
-const ACTIVITY = new Set<SessionEvent['kind']>(['run_start', 'user_message', 'assistant_message', 'tool_start', 'tool_end', 'turn_done', 'error', 'compaction', 'approval_waiting'])
+const ACTIVITY = new Set<SessionEvent['kind']>(['run_start', 'user_message', 'queue', 'assistant_message', 'tool_start', 'tool_end', 'turn_done', 'error', 'compaction', 'approval_waiting'])
 /** How long an offline session stays in the list (the phone can also swipe it away sooner). */
 export const OFFLINE_KEEP_MS = 24 * 60 * 60 * 1000
 
@@ -75,6 +75,8 @@ export interface SessionRecord {
   subagents: Map<string, SubagentView>
   /** Background jobs (async bash/eval) still running; the agent picks up each result when it finishes. */
   jobs: JobInfo[]
+  /** Your messages sent while the agent worked that it has not read yet, oldest first (the extension's list). */
+  queued: string[]
   requests: Map<string, PendingRequest>
   /** toolCallId -> toolName for approvals waiting on the Mac. */
   approvals: Map<string, string>
@@ -112,6 +114,7 @@ export class SessionRegistry {
       existing.approvals.clear()
       existing.subagents.clear()
       existing.jobs = []
+      existing.queued = []
       // A reconnect is not activity: the history it resends says when the session last did something.
       this.bump(existing)
       return existing
@@ -136,6 +139,7 @@ export class SessionRegistry {
       seq: 0,
       subagents: new Map(),
       jobs: [],
+      queued: [],
       requests: new Map(),
       approvals: new Map(),
       lastTurnText: '',
@@ -162,6 +166,7 @@ export class SessionRegistry {
     rec.requests.clear()
     rec.approvals.clear()
     rec.jobs = []
+    rec.queued = []
     this.bump(rec)
     return rec
   }
@@ -212,6 +217,11 @@ export class SessionRegistry {
         break
       case 'user_message':
         this.push(rec, { at: now, kind: 'user', text: ev.text })
+        break
+      case 'queue':
+        rec.queued = ev.items
+        for (const text of ev.unsent ?? [])
+          this.push(rec, { at: now, kind: 'notice', text: `Not sent: the run stopped before the agent read “${text.length > 80 ? `${text.slice(0, 79)}…` : text}”`, isError: true })
         break
       case 'assistant_message':
         this.push(rec, { at: now, kind: 'assistant', text: ev.text })
