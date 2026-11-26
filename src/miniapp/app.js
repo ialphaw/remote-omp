@@ -1713,6 +1713,75 @@ const cells = row => row.trim().replace(/^\||\|$/g, '').split('|').map(c => c.tr
 /** Inline markdown for several source lines, keeping each line break. */
 const inlineLines = rows => rows.flatMap((row, index) => index ? [h('br', {}), ...mdInline(row)] : mdInline(row))
 
+/** The first line of a Mermaid diagram: what the model writes in a ```mermaid block. */
+const MERMAID_START = /^\s*(flowchart|graph|sequenceDiagram|stateDiagram(-v2)?|classDiagram|erDiagram|gantt|pie|journey|mindmap|timeline|gitGraph|quadrantChart|xychart(-beta)?|sankey(-beta)?|block(-beta)?|architecture(-beta)?|kanban|packet(-beta)?|requirementDiagram|C4\w*)\b/
+/**
+ * Mermaid itself is 1.3 MB, so it is fetched (from jsDelivr, not over the slow tunnel) only when a message has a
+ * diagram, once; the phone caches it. Pinned, so a new release cannot change what the app runs.
+ */
+const MERMAID_URL = 'https://cdn.jsdelivr.net/npm/mermaid@12.3.0/dist/mermaid.min.js'
+const diagramCache = new Map()
+let mermaidLoad = null
+
+function loadMermaid() {
+  if (!mermaidLoad) mermaidLoad = new Promise((resolve, reject) => {
+    if (window.mermaid) return resolve(window.mermaid)
+    const script = document.createElement('script')
+    script.src = MERMAID_URL
+    script.onload = () => window.mermaid ? resolve(window.mermaid) : reject(new Error('mermaid did not load'))
+    script.onerror = () => reject(new Error('mermaid could not be fetched'))
+    document.head.append(script)
+  }).then(m => {
+    m.initialize({
+      startOnLoad: false,
+      // Strict: labels are text only, no HTML or click handlers from the model's diagram.
+      securityLevel: 'strict',
+      theme: 'base',
+      fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif',
+      themeVariables: {
+        fontSize: '14px', primaryColor: '#ffffff', primaryBorderColor: '#9cc3e8', primaryTextColor: '#1d2a3a',
+        lineColor: '#5b7fa3', secondaryColor: '#eef5fd', tertiaryColor: '#f6faff', edgeLabelBackground: '#eef5fd',
+        clusterBkg: '#f3f8fe', clusterBorder: '#c9ddf2',
+      },
+      flowchart: { useMaxWidth: false, htmlLabels: false },
+    })
+    return m
+  })
+  mermaidLoad.catch(() => { mermaidLoad = null })
+  return mermaidLoad
+}
+
+/** The drawing replaces the code; if Mermaid cannot load or the diagram does not parse, the code stays. */
+function diagram(source, code) {
+  const box = h('div', { class: 'md-diagram' }, code)
+  if (typeof DOMParser === 'undefined' || !document.head) return box
+  const place = svgText => {
+    const svg = new DOMParser().parseFromString(svgText, 'image/svg+xml').documentElement
+    if (svg.nodeName.toLowerCase() !== 'svg') return
+    const node = document.importNode(svg, true)
+    box.replaceChildren(h('div', { class: 'md-diagram-scroll' }, node))
+    box.className = 'md-diagram drawn'
+    // Shrunk to the bubble when the text stays readable (to 60%); wider ones keep their size and scroll sideways.
+    requestAnimationFrame(() => {
+      const natural = parseFloat(node.getAttribute('width') || '') || node.getBoundingClientRect().width
+      if (natural && natural * 0.6 <= box.firstChild.clientWidth) box.className = 'md-diagram drawn fit'
+    })
+  }
+  const cached = diagramCache.get(source)
+  if (cached) { place(cached); return box }
+  loadMermaid()
+    .then(m => m.render(`mmd-${diagramCache.size}-${Math.random().toString(36).slice(2, 8)}`, portrait(source)))
+    .then(({ svg }) => { diagramCache.set(source, svg); place(svg) })
+    .catch(() => {})
+  return box
+}
+
+/**
+ * A left-to-right flowchart is a long strip on a phone (the GitLab review flow drew 1,090 px wide, a third of it on
+ * screen). Same boxes and arrows, top to bottom, fits the width instead.
+ */
+const portrait = source => source.replace(/^(\s*(?:flowchart|graph)\s+)(LR|RL)\b/, '$1TD')
+
 function md(src) {
   const lines = String(src || '').replace(/\r\n?/g, '\n').split('\n')
   const out = []
@@ -1722,11 +1791,16 @@ function md(src) {
     if (!line.trim()) { i++; continue }
     if (MD_FENCE.test(line)) {
       const fence = line.trim().slice(0, 3)
+      const lang = line.trim().slice(3).trim().toLowerCase()
       const body = []
       i++
       while (i < lines.length && !lines[i].trim().startsWith(fence)) body.push(lines[i++])
+      const closed = i < lines.length
       i++
-      out.push(h('pre', { class: 'md-code' }, h('code', {}, body.join('\n'))))
+      const code = h('pre', { class: 'md-code' }, h('code', {}, body.join('\n')))
+      // A finished ```mermaid block (or an unlabelled one that starts like a diagram) is drawn; a block still
+      // streaming in stays code until its closing fence arrives.
+      out.push(closed && (lang === 'mermaid' || (!lang && MERMAID_START.test(body.find(l => l.trim()) || ''))) ? diagram(body.join('\n'), code) : code)
       continue
     }
     const head = line.match(MD_HEAD)
@@ -2179,7 +2253,7 @@ const appRoot = document.getElementById('app')
 if (appRoot) swipe(appRoot, {
   axis: 'x', sign: 1,
   start: e => (state.view === 'session' || state.view === 'usage') && !state.sheet && !dictation
-    && !e.target.closest?.('textarea, input, pre, .md-table, .chips, .attach-tray, .sheet'),
+    && !e.target.closest?.('textarea, input, pre, .md-table, .md-diagram, .chips, .attach-tray, .sheet'),
   move: d => {
     for (const part of appRoot.children) {
       part.style.transform = `translateX(${d}px)`

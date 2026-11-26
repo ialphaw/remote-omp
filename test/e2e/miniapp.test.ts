@@ -430,4 +430,20 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     expect(new Set(await phone.page.$$eval('.usage-strip .us-bar', els => els.map(e => Math.round(e.getBoundingClientRect().top)))).size).toBe(1)
     await phone.page.unroute('**/api/usage')
   })
+
+  test('a ```mermaid block in a reply is drawn (left-to-right flowcharts top to bottom); other code stays code', async () => {
+    fx.addSession('s7', 'Diagrams', 3)
+    fx.registry.applyEvent('s7', { kind: 'assistant_message', text: 'So the flow is:\n\n```mermaid\nflowchart LR\n  Dev --> GL[GitLab]\n```\n\n```bash\necho hi\n```' })
+    // Mermaid itself comes from jsDelivr; here a stand-in that echoes what it was asked to draw.
+    await phone.page.route('https://cdn.jsdelivr.net/npm/mermaid@*/dist/mermaid.min.js', r => r.fulfill({ contentType: 'text/javascript', body: `
+      window.mermaid = { initialize() {}, async render(id, src) {
+        return { svg: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="80"><text y="20">' + src.split('\\n')[0] + '</text></svg>' } } }` }))
+    await phone.page.reload()
+    await phone.openSession('Diagrams')
+    await phone.page.waitForSelector('.md-diagram.drawn svg')
+    expect(await phone.page.textContent('.md-diagram svg text')).toBe('flowchart TD')
+    expect(await phone.page.locator('.md-diagram pre').count()).toBe(0)
+    expect(await phone.page.textContent('.msg.agent >> nth=-1 >> pre.md-code')).toBe('echo hi')
+    await phone.page.unroute('https://cdn.jsdelivr.net/npm/mermaid@*/dist/mermaid.min.js')
+  })
 })

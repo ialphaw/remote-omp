@@ -210,6 +210,12 @@ button { cursor: pointer; }
 .md blockquote { margin: 0 0 10px; padding-left: 12px; border-left: 2px solid #a7c5e1; color: var(--muted); }
 .md a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
 .md-table { margin: 0 0 12px; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+/* A Mermaid diagram at its natural size on a white card; wider than the bubble, it scrolls sideways. */
+.md-diagram { margin: 0 0 12px; }
+.md-diagram.drawn { padding: 10px; border: 1px solid #d7e6f5; border-radius: 12px; background: #fff; }
+.md-diagram-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.md-diagram-scroll svg { display: block; max-width: none; height: auto; margin: 0 auto; }
+.md-diagram.fit svg { max-width: 100%; }
 .md table { border-collapse: collapse; font-size: 12px; }
 /* Cells never split a word or a time ("11:" / "17"): they wrap between words only, and a table wider than the
    screen scrolls sideways. Inline code in a cell stays whole. */
