@@ -216,6 +216,10 @@ button { cursor: pointer; }
 .md-diagram-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .md-diagram-scroll svg { display: block; max-width: none; height: auto; margin: 0 auto; }
 .md-diagram.fit svg { max-width: 100%; }
+/* A picture in a reply (a mockup, a chart), the bubble's width at most. */
+.md-img-link { display: block; margin: 4px 0 8px; }
+.md-img { display: block; max-width: 100%; max-height: 70vh; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.md-img-missing { display: inline-block; padding: 2px 8px; border-radius: 8px; background: rgb(101 120 141 / .1); color: var(--muted); font-size: 12.5px; }
 .md table { border-collapse: collapse; font-size: 12px; }
 /* Cells never split a word or a time ("11:" / "17"): they wrap between words only, and a table wider than the
    screen scrolls sideways. Inline code in a cell stays whole. */

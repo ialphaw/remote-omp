@@ -40,6 +40,23 @@ describe('Mini App API', () => {
     expect((await req('/../secret', { auth: '' })).status).toBe(404)
   })
 
+
+  test('a picture a reply points to comes from the session folder or an absolute path, signed in, images only', async () => {
+    const { req, registry } = setup()
+    const dir = mkdtempSync(join(tmpdir(), 'romp-img-'))
+    writeFileSync(join(dir, 'mock.png'), 'PNGDATA')
+    writeFileSync(join(dir, 'secret.txt'), 'nope')
+    registry.connect({ sessionId: 's2', title: 'figma', cwd: dir, model: 'a/opus', thinking: 'high' })
+    const file = (p: string, auth?: string) => req(`/api/sessions/s2/file?path=${encodeURIComponent(p)}`, { auth })
+    const ok = await file('mock.png')
+    expect([ok.status, ok.headers.get('content-type'), await ok.text()]).toEqual([200, 'image/png', 'PNGDATA'])
+    expect((await file(join(dir, 'mock.png'))).status).toBe(200)
+    expect((await file('mock.png', 'bad')).status).toBe(401)
+    expect((await file('secret.txt')).status).toBe(415)
+    expect((await file('../../etc/passwd')).status).toBe(415)
+    const missing = await file('docs/designer-mockup.png')
+    expect([missing.status, (await missing.json()).error]).toEqual([404, 'not found on the Mac'])
+  })
   test('rejects API calls without valid initData', async () => {
     const { req } = setup()
     const res = await req('/api/sessions', { auth: 'hash=x' })

@@ -1,4 +1,5 @@
-import { basename, join } from 'node:path'
+import { realpath, stat } from 'node:fs/promises'
+import { basename, extname, isAbsolute, join, resolve } from 'node:path'
 import { formatAskAnswer, parseAskForm, type AskValues } from '../../protocol/askForm'
 import { COMMAND_KINDS, withAttachedNote, type Ack, type Command } from '../../protocol/messages'
 import { statusOf, type SessionRecord, type SessionRegistry } from '../registry'
@@ -50,6 +51,38 @@ const json = (body: unknown, status = 200) =>
 /** About 10 minutes of AAC/Opus speech; a dictated message is far less. */
 const AUDIO_MAX_BYTES = 20 * 1024 * 1024
 const PERF_MAX_EVENTS = 100
+
+/** Picture types a reply can show; nothing else is served, so a path in a reply cannot read other files. */
+const IMAGE_TYPES: Record<string, string> = {
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml',
+}
+const IMAGE_MAX_BYTES = 20 * 1024 * 1024
+
+/**
+ * A picture a reply points to (`<img src="docs/mockup.png">`, `![…](/tmp/chart.png)`): relative paths are in the
+ * session's folder. Only image files; an SVG is sandboxed, so opened on its own it cannot run scripts. 404 with the
+ * reason when it is not there (4xx, not 5xx: the tunnel replaces 5xx bodies).
+ */
+async function replyImage(cwd: string, wanted: string): Promise<Response> {
+  if (!wanted) return json({ error: 'no path' }, 400)
+  const type = IMAGE_TYPES[extname(wanted.split(/[?#]/)[0]!).toLowerCase()]
+  if (!type) return json({ error: 'not an image file' }, 415)
+  const file = isAbsolute(wanted) ? wanted : resolve(cwd, wanted.split(/[?#]/)[0]!)
+  try {
+    const real = await realpath(file)
+    // A link named .png that points at something else is refused too.
+    if (!IMAGE_TYPES[extname(real).toLowerCase()]) return json({ error: 'not an image file' }, 415)
+    const info = await stat(real)
+    if (!info.isFile()) return json({ error: 'not a file' }, 404)
+    if (info.size > IMAGE_MAX_BYTES) return json({ error: 'image too large' }, 413)
+    return new Response(Bun.file(real), { headers: {
+      'content-type': type, 'cache-control': 'private, max-age=300',
+      'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+    } })
+  } catch {
+    return json({ error: 'not found on the Mac' }, 404)
+  }
+}
 
 function summary(r: SessionRecord) {
   return {
@@ -172,10 +205,11 @@ export function createHandler(deps: ApiDeps): (req: Request) => Promise<Response
       for (const e of events) if (e && typeof e === 'object') deps.perfLog?.(redact(JSON.stringify({ at, ...e })).slice(0, 2_000))
       return json({ ok: true })
     }
-    const m = path.match(/^\/api\/sessions\/([^/]+)(?:\/(command|ask|items)(?:\/([^/]+))?)?$/)
+    const m = path.match(/^\/api\/sessions\/([^/]+)(?:\/(command|ask|items|file)(?:\/([^/]+))?)?$/)
     if (!m) return json({ error: 'not found' }, 404)
     const sessionId = decodeURIComponent(m[1]!)
     const rec = deps.registry.get(sessionId)
+    if (rec && req.method === 'GET' && m[2] === 'file') return replyImage(rec.info.cwd, url.searchParams.get('path') ?? '')
     if (!rec) return json({ error: 'unknown session' }, 404)
     if (req.method === 'DELETE' && !m[2]) {
       return deps.registry.forget(sessionId) ? json({ ok: true }) : json({ error: 'only offline sessions can be removed' }, 409)

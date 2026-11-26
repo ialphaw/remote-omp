@@ -1686,20 +1686,59 @@ function link(text, url) {
 
 function mdInline(text) {
   const out = []
-  const re = /(`[^`\n]+`)|(\*\*[^*\n]+?\*\*)|(\*[^*\s][^*\n]*?\*)|(\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\))|(https?:\/\/[^\s<>()]*[^\s<>().,;:!?'"`*])/g
+  const re = /(!\[([^\]\n]*)\]\(<?([^)\s>]+)>?(?:\s+"[^"\n]*")?\))|(<img\b[^>\n]*>)|(`[^`\n]+`)|(\*\*[^*\n]+?\*\*)|(\*[^*\s][^*\n]*?\*)|(\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\))|(https?:\/\/[^\s<>()]*[^\s<>().,;:!?'"`*])/g
   let last = 0
   let match
   while ((match = re.exec(text))) {
     if (match.index > last) out.push(text.slice(last, match.index))
-    if (match[1]) out.push(h('code', {}, match[1].slice(1, -1)))
-    else if (match[2]) out.push(h('strong', {}, ...mdInline(match[2].slice(2, -2))))
-    else if (match[3]) out.push(h('em', {}, ...mdInline(match[3].slice(1, -1))))
-    else if (match[4]) out.push(link(match[5], match[6]))
-    else if (match[7]) out.push(link(match[7], match[7]))
+    if (match[1]) out.push(mdImage(match[3], match[2]))
+    else if (match[4]) {
+      const attr = name => (match[4].match(new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i')) || []).slice(1).find(v => v !== undefined)
+      const src = attr('src')
+      out.push(src ? mdImage(src, attr('alt') || '') : match[4])
+    }
+    else if (match[5]) out.push(h('code', {}, match[5].slice(1, -1)))
+    else if (match[6]) out.push(h('strong', {}, ...mdInline(match[6].slice(2, -2))))
+    else if (match[7]) out.push(h('em', {}, ...mdInline(match[7].slice(1, -1))))
+    else if (match[8]) out.push(link(match[9], match[10]))
+    else if (match[11]) out.push(link(match[11], match[11]))
     last = re.lastIndex
   }
   if (last < text.length) out.push(text.slice(last))
   return out
+}
+
+/** Picture files already fetched from the Mac, by session and path, so a redraw does not fetch them again. */
+const imageCache = new Map()
+
+/**
+ * An image in a reply: a web or data: URL is shown as is; a file on the Mac (the agent's `docs/mockup.png`, relative
+ * to the session's folder, or an absolute path) is fetched through the daemon with the app's sign-in, since an
+ * `<img>` cannot send it. A missing or refused file says so instead of a broken icon.
+ */
+function mdImage(src, alt) {
+  const img = h('img', { class: 'md-img', alt: alt || 'Image', loading: 'lazy' })
+  const wrap = h('span', { class: 'md-img-link' }, img)
+  if (/^(https?:|data:image\/)/i.test(src)) {
+    img.src = src
+    return wrap
+  }
+  const sessionId = state.sessionId
+  const key = `${sessionId}\n${src}`
+  let load = imageCache.get(key)
+  if (!load) {
+    load = fetch(`/api/sessions/${encodeURIComponent(sessionId)}/file?path=${encodeURIComponent(src)}`, { headers: { 'x-telegram-init-data': initData } })
+      .then(async res => {
+        if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `error ${res.status}`)
+        return URL.createObjectURL(await res.blob())
+      })
+    imageCache.set(key, load)
+    load.catch(() => imageCache.delete(key))
+  }
+  load.then(url => { img.src = url }, err => {
+    wrap.replaceWith(h('span', { class: 'md-img-missing' }, `🖼 ${alt || src}: ${err.message}`))
+  })
+  return wrap
 }
 
 const MD_FENCE = /^\s*(```|~~~)/

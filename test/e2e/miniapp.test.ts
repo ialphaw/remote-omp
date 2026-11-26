@@ -3,7 +3,9 @@
  * keyboard and iOS's lost-tap rule (see phone.ts). Each test is a thing you do on the phone that once worked and must
  * keep working; when a feature breaks one, this fails before the phone does.
  */
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test'
 import { startFixture, type Fixture } from './fixture'
 import { hasChrome, Phone } from './phone'
@@ -445,5 +447,21 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     expect(await phone.page.locator('.md-diagram pre').count()).toBe(0)
     expect(await phone.page.textContent('.msg.agent >> nth=-1 >> pre.md-code')).toBe('echo hi')
     await phone.page.unroute('https://cdn.jsdelivr.net/npm/mermaid@*/dist/mermaid.min.js')
+  })
+
+  test('an <img> or ![](…) in a reply shows the picture from the Mac; a missing one says so', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'romp-e2e-img-'))
+    mkdirSync(join(dir, 'docs'))
+    // A 2×1 PNG.
+    writeFileSync(join(dir, 'docs', 'designer-mockup.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVR4nGP8z8DwnwEIGAEAFgQB/9mAwoUAAAAASUVORK5CYII=', 'base64'))
+    fx.registry.connect({ sessionId: 's8', title: 'Pictures', cwd: dir, model: 'anthropic/claude-opus', thinking: 'low' })
+    for (let n = 1; n <= 4; n++) fx.registry.applyEvent('s8', { kind: 'assistant_message', text: `Reply ${n}` })
+    fx.registry.applyEvent('s8', { kind: 'assistant_message', text: '**1. Mockup**\n\n<img src="docs/designer-mockup.png" alt="Designer plugin mockup" width="100%">\n\n![old](docs/gone.png)' })
+    await phone.page.reload()
+    await phone.openSession('Pictures')
+    await phone.page.waitForFunction(() => (document.querySelector('.md-img[alt="Designer plugin mockup"]') as HTMLImageElement | null)?.naturalWidth === 2)
+    expect(await phone.page.locator('.msg.agent:has-text("<img")').count()).toBe(0)
+    await phone.page.waitForSelector('.md-img-missing')
+    expect(await phone.page.textContent('.md-img-missing')).toBe('🖼 old: not found on the Mac')
   })
 })
