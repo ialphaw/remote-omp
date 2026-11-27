@@ -45,6 +45,35 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     expect(await phone.page.inputValue('.composer textarea')).toBe('')
   })
 
+  test('send works when the finger drifts a little during the tap (iOS then cancels the pointer for a pan)', async () => {
+    await phone.openSession('Atlas Desk')
+    await phone.openKeyboard()
+    // With the keyboard open iOS lets the whole page pan; a tall body gives the emulated phone the same.
+    const pannable = await phone.page.addStyleTag({ content: 'body { min-height: 200vh !important }' })
+    await phone.page.keyboard.type('check the logs')
+    const box = (await phone.page.locator('.composer .send').boundingBox())!
+    const x = box.x + box.width / 2
+    const y = box.y + box.height / 2
+    // A real thumb: lands, moves 20px up (past the touch slop, so a pan starts), lifts on the button.
+    await phone.swipe(x, y, x, y - 20, 120)
+    await phone.page.waitForTimeout(300)
+    expect(fx.commands).toEqual([['s1', { kind: 'prompt', text: 'check the logs' }]])
+    expect(await phone.keyboardOpen()).toBe(true)
+    // A drag that ends well off the button is not a tap.
+    await phone.page.keyboard.type('not this one')
+    await phone.swipe(x, y, x - 120, y - 120, 200)
+    await phone.page.waitForTimeout(300)
+    expect(fx.commands.length).toBe(1)
+    await phone.page.fill('.composer textarea', '')
+    // If iOS starts the pan anyway (touch-action ignored), the pointer is cancelled: lifting on the button still sends.
+    await phone.page.evaluate(() => { (document.querySelector('.composer .send') as HTMLElement).style.touchAction = 'auto' })
+    await phone.page.keyboard.type('and the metrics')
+    await phone.swipe(x, y, x, y - 20, 120)
+    await phone.page.waitForTimeout(300)
+    expect(fx.commands.at(-1)).toEqual(['s1', { kind: 'prompt', text: 'and the metrics' }])
+    await pannable.evaluate(el => (el as HTMLStyleElement).remove())
+  })
+
   test('typing shrinks the dock to the message box; ⌄ closes the keyboard and the controls return', async () => {
     await phone.openSession('Atlas Desk')
     expect(await phone.visible('nav.chips')).toBe(true)

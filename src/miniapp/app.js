@@ -52,17 +52,41 @@ function h(tag, attrs, ...children) {
  * outside the message box blurs it, which ends typing mode (strips and chips come back): the keyboard closed and the
  * message was not sent. So pointerdown keeps the focus where it is (keyboard stays open, nothing changes) and the
  * action runs on pointerup; click only serves keyboard and assistive activation (no pointer, `detail` 0).
+ *
+ * With the keyboard open iOS lets the whole page pan, so a thumb that drifts a few pixels during the tap starts a pan:
+ * the browser cancels the pointer and no pointerup comes (the message did not send until you closed the keyboard).
+ * `touch-action: none` keeps a pan from starting on the button, and if the pointer is cancelled anyway, a touch that
+ * lifts on the button still counts.
  */
 function tapButton(attrs, action, ...children) {
   let pressed = false
-  return h('button', {
+  let cancelled = false
+  // Where the finger lifted: on the button (with some slack for a thumb) is a tap; dragged away is not.
+  const liftedOn = (x, y) => {
+    const r = button.getBoundingClientRect()
+    const slop = 12
+    return x >= r.left - slop && x <= r.right + slop && y >= r.top - slop && y <= r.bottom + slop
+  }
+  const button = h('button', {
     ...attrs,
-    onpointerdown: e => { e.preventDefault(); pressed = !e.currentTarget.disabled },
-    onpointerup: () => { if (pressed) { pressed = false; action() } },
-    onpointercancel: () => { pressed = false },
+    onpointerdown: e => { e.preventDefault(); pressed = !e.currentTarget.disabled; cancelled = false },
+    onpointerup: e => {
+      if (!pressed) return
+      pressed = false
+      if (e.pointerType !== 'touch' || liftedOn(e.clientX, e.clientY)) action()
+    },
+    onpointercancel: () => { cancelled = pressed; pressed = false },
     onpointerleave: () => { pressed = false },
+    ontouchend: e => {
+      if (!cancelled) return
+      cancelled = false
+      const t = e.changedTouches?.[0]
+      if (t && liftedOn(t.clientX, t.clientY)) action()
+    },
     onclick: e => { if (!e.detail) action() },
   }, ...children)
+  button.style.touchAction = 'none'
+  return button
 }
 
 /**
