@@ -2461,12 +2461,12 @@ function drawSelection() {
   for (const r of rects) place('sel-mark', r.left, r.top, r.width, r.height)
   const first = rects[0]
   const last = rects[rects.length - 1]
-  // A blue bar at each end, and a blue disc centred where iOS draws its own (draggable, white) knob, a little
-  // larger: the white knob sits inside it and reads as a blue handle. (Off-centre, it looked like two circles.)
+  // A blue bar at each end, and a small blue dot centred in iOS's own (draggable, white) knob, so the knob reads as
+  // a white ring with a blue centre. (Centres: 10px above the first line, 10px below the last.)
   place('sel-bar', first.left - 1, first.top, 2, first.height)
   place('sel-bar', last.right - 1, last.top, 2, last.height)
-  place('sel-knob', first.left - 8, first.top - 18, 16, 16)
-  place('sel-knob', last.right - 8, last.bottom + 2, 16, 16)
+  place('sel-knob', first.left - 4, first.top - 14, 8, 8)
+  place('sel-knob', last.right - 4, last.bottom + 6, 8, 8)
   layer.replaceChildren(...marks)
   // While something is selected, follow the text every frame: screens slide in, messages rise, the keyboard
   // resizes the chat, and none of that fires a selection or scroll event.
