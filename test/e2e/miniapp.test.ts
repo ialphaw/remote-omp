@@ -74,6 +74,33 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     await pannable.evaluate(el => (el as HTMLStyleElement).remove())
   })
 
+  test('send survives the other ways iOS loses a tap: a pointerleave before the lift, or only a click arriving', async () => {
+    await phone.openSession('Atlas Desk')
+    await phone.openKeyboard()
+    await phone.page.keyboard.type('first')
+    const box = (await phone.page.locator('.composer .send').boundingBox())!
+    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    const cdp = await phone.context.newCDPSession(phone.page)
+    // The thumb slides just past the button's edge mid-tap: iOS reports pointerleave before pointerup.
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
+    await phone.page.evaluate(() => document.querySelector('.composer .send')!.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'touch' })))
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await cdp.detach()
+    await phone.page.waitForTimeout(300)
+    expect(fx.commands.at(-1)).toEqual(['s1', { kind: 'prompt', text: 'first' }])
+    // No pointer or touch events at all, only the click iOS derives from the tap.
+    await phone.page.keyboard.type('second')
+    await phone.page.evaluate(() => document.querySelector('.composer .send')!.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })))
+    await phone.page.waitForTimeout(300)
+    expect(fx.commands.at(-1)).toEqual(['s1', { kind: 'prompt', text: 'second' }])
+    // One tap is one message: the click after a handled pointerup does not send again.
+    await phone.page.keyboard.type('third')
+    await phone.tap('.composer .send')
+    await phone.page.waitForTimeout(300)
+    expect(fx.commands.filter(([, c]) => c.kind === 'prompt' && c.text === 'third').length).toBe(1)
+    expect(fx.commands.length).toBe(3)
+  })
+
   test('typing shrinks the dock to the message box; ⌄ closes the keyboard and the controls return', async () => {
     await phone.openSession('Atlas Desk')
     expect(await phone.visible('nav.chips')).toBe(true)

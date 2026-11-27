@@ -53,37 +53,61 @@ function h(tag, attrs, ...children) {
  * message was not sent. So pointerdown keeps the focus where it is (keyboard stays open, nothing changes) and the
  * action runs on pointerup; click only serves keyboard and assistive activation (no pointer, `detail` 0).
  *
- * With the keyboard open iOS lets the whole page pan, so a thumb that drifts a few pixels during the tap starts a pan:
- * the browser cancels the pointer and no pointerup comes (the message did not send until you closed the keyboard).
- * `touch-action: none` keeps a pan from starting on the button, and if the pointer is cancelled anyway, a touch that
- * lifts on the button still counts.
+ * With the keyboard open iOS lets the whole page pan and taps go missing in several ways, so the button listens to
+ * all of them and acts once per tap:
+ * - a thumb that drifts starts a pan: `touch-action: none` stops that on the button, and if the pointer is cancelled
+ *   anyway, the touch's own end still counts;
+ * - a drift past the button's edge used to fire pointerleave first and drop the tap: leaving no longer matters;
+ *   only a finger that travelled far (a drag away) is not a tap. Distance is measured between the finger's own
+ *   positions, because on iOS with the keyboard up the page offsets can disagree with the button's box;
+ * - when no pointer or touch end arrives at all, the click iOS still sends does it.
+ * `log`: name for the phone's telemetry (perf log), to see which path a tap took.
  */
-function tapButton(attrs, action, ...children) {
+function tapButton({ log, ...attrs }, action, ...children) {
+  const DRAG_PX = 40
   let pressed = false
   let cancelled = false
-  // Where the finger lifted: on the button (with some slack for a thumb) is a tap; dragged away is not.
-  const liftedOn = (x, y) => {
-    const r = button.getBoundingClientRect()
-    const slop = 12
-    return x >= r.left - slop && x <= r.right + slop && y >= r.top - slop && y <= r.bottom + slop
+  let start = null
+  let actedAt = 0
+  const note = (ev, extra) => { if (log) perf.add({ k: 'tap', b: log, ev, ...extra }) }
+  const act = how => {
+    actedAt = Date.now()
+    note('act', { how })
+    action()
   }
+  const far = (x, y) => Boolean(start) && Math.hypot(x - start.x, y - start.y) > DRAG_PX
   const button = h('button', {
     ...attrs,
-    onpointerdown: e => { e.preventDefault(); pressed = !e.currentTarget.disabled; cancelled = false },
-    onpointerup: e => {
-      if (!pressed) return
-      pressed = false
-      if (e.pointerType !== 'touch' || liftedOn(e.clientX, e.clientY)) action()
+    onpointerdown: e => {
+      e.preventDefault()
+      pressed = !e.currentTarget.disabled
+      cancelled = false
+      start = { x: e.clientX, y: e.clientY }
+      note('down', { disabled: e.currentTarget.disabled || undefined })
     },
-    onpointercancel: () => { cancelled = pressed; pressed = false },
-    onpointerleave: () => { pressed = false },
+    onpointerup: e => {
+      if (!pressed) return note('up-unpressed')
+      pressed = false
+      if (far(e.clientX, e.clientY)) return note('up-dragged')
+      act('pointerup')
+    },
+    onpointercancel: () => { cancelled = pressed; pressed = false; note('cancel') },
     ontouchend: e => {
       if (!cancelled) return
       cancelled = false
       const t = e.changedTouches?.[0]
-      if (t && liftedOn(t.clientX, t.clientY)) action()
+      if (t && far(t.clientX, t.clientY)) return note('touchend-dragged')
+      act('touchend')
     },
-    onclick: e => { if (!e.detail) action() },
+    onclick: e => {
+      // Keyboard and assistive activation (no pointer, `detail` 0) always acts. A tap's click acts only when its
+      // pointer and touch ends never came: the click that follows a tap already handled is that same tap.
+      if (pressed || e.currentTarget.disabled) return
+      if (!e.detail) return act('key')
+      const sameTap = actedAt && Date.now() - actedAt < 800
+      actedAt = 0
+      if (!sameTap) act('click')
+    },
   }, ...children)
   button.style.touchAction = 'none'
   return button
@@ -437,7 +461,10 @@ function buildSession() {
   /** Closes the on-screen keyboard (blurs the message box) if it is open. */
   const hideKeyboard = () => { if (document.activeElement === input) input.blur() }
   // One button: ↑ sends what is in the box; with the box empty it is 🎙 (talk instead of typing).
-  const sendButton = tapButton({ class: 'send', 'aria-label': 'Send' }, () => composerAction(), '↑')
+  const sendButton = tapButton({ class: 'send', 'aria-label': 'Send', log: 'send' }, () => {
+    perf.add({ k: 'tap', b: 'send', ev: 'mode', mode: sendMode() })
+    composerAction()
+  }, '↑')
   // With only photos/files in the tray ↑ sends them, so 🎙 moves beside it: talk the text that goes with them.
   const micButton = tapButton({ class: 'mic-extra', hidden: true, 'aria-label': 'Talk instead of typing' }, () => {
     elements.input.blur?.()
@@ -625,7 +652,7 @@ function glide(change, input) {
 function sendPrompt() {
   const text = elements.input.value.trim()
   const files = state.attachments
-  if ((!text && !files.length) || elements.input.disabled) return
+  if ((!text && !files.length) || elements.input.disabled) return perf.add({ k: 'tap', b: 'send', ev: 'nothing-to-send', empty: !text || undefined, disabled: elements.input.disabled || undefined })
   // `/btw question`, as in the TUI: a side question, not a message to the agent.
   const btw = text.match(/^\/btw(?:\s+([\s\S]*))?$/i)
   if (btw) {
