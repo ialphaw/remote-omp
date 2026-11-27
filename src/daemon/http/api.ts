@@ -123,7 +123,7 @@ async function detail(r: SessionRecord) {
     ...summary(r),
     rev: r.rev,
     // Tool bodies stay out of the 2.5 s poll; the Mini App fetches one when you expand it.
-    timeline: r.timeline.map(t => ({ id: t.id, at: t.at, kind: t.kind, text: redact(t.text), isError: t.isError, badge: t.badge, hasBody: Boolean(t.detail || t.output || t.images?.length) })),
+    timeline: r.timeline.map(t => ({ id: t.id, at: t.at, kind: t.kind, text: redact(t.text), isError: t.isError, badge: t.badge, hasBody: Boolean(t.detail || t.output || t.images?.length), ...(t.kind === 'btw' ? { question: redact(t.question ?? ''), answering: Boolean(t.answering) } : {}) })),
     todos: r.todos,
     approvals: [...r.approvals.entries()].map(([toolCallId, toolName]) => ({ toolCallId, toolName })),
     requests,
@@ -232,8 +232,8 @@ export function createHandler(deps: ApiDeps): (req: Request) => Promise<Response
       const body = (await req.json().catch(() => null)) as { command?: { kind?: unknown; text?: unknown; attachments?: unknown } } | null
       const kind = body?.command?.kind
       if (typeof kind !== 'string' || !COMMAND_KINDS.has(kind)) return json({ error: 'invalid command' }, 400)
-      // Sessions started before rename existed answer it with nothing; say what to do instead of "failed".
-      if (kind === 'rename' && rec.stale) return json({ ok: false, error: 'restart this session on the Mac first (omp -r, then /remote on)' })
+      // Sessions started before rename or /btw existed answer them with nothing; say what to do instead of "failed".
+      if ((kind === 'rename' || kind === 'btw') && rec.stale) return json({ ok: false, error: 'restart this session on the Mac first (omp -r, then /remote on)' })
       const { attachments, ...command } = body!.command as Command & { attachments?: unknown }
       // Photos and files from the phone: saved here, their paths appended to the prompt, and passed to the session.
       if (command.kind === 'prompt' && attachments !== undefined) {

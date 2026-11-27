@@ -25,7 +25,7 @@ export interface TimelineItem {
   /** Unique within the session for the daemon's lifetime; the Mini App keys expanded tool calls by it. */
   id: number
   at: number
-  kind: 'user' | 'assistant' | 'tool' | 'notice'
+  kind: 'user' | 'assistant' | 'tool' | 'notice' | 'btw'
   text: string
   isError?: boolean
   /** Tool items: OMP's call id, the full call, and the output (kept out of the polled timeline; fetched on expand). */
@@ -35,6 +35,10 @@ export interface TimelineItem {
   images?: ToolImage[]
   /** Status pills: a compaction running, done, or failed, and a background job that finished or failed. */
   badge?: 'compacting' | 'compacted' | 'compaction-failed' | 'job-done' | 'job-failed'
+  /** Side questions (/btw): the question, its id, and whether the answer is still coming (`text` is the answer). */
+  question?: string
+  btwId?: string
+  answering?: boolean
 }
 
 type NewItem = Omit<TimelineItem, 'id'>
@@ -223,6 +227,18 @@ export class SessionRegistry {
         for (const text of ev.unsent ?? [])
           this.push(rec, { at: now, kind: 'notice', text: `Not sent: the run stopped before the agent read “${text.length > 80 ? `${text.slice(0, 79)}…` : text}”`, isError: true })
         break
+      case 'btw': {
+        // One item per question, filled in as the answer streams; not part of the conversation (OMP keeps no record).
+        let item = rec.timeline.find(t => t.btwId === ev.id)
+        if (!item) {
+          this.push(rec, { at: now, kind: 'btw', text: '', question: ev.question, btwId: ev.id })
+          item = rec.timeline.at(-1)!
+        }
+        item.text = ev.error ?? ev.answer
+        item.isError = ev.error ? true : undefined
+        item.answering = !ev.done
+        break
+      }
       case 'assistant_message':
         this.push(rec, { at: now, kind: 'assistant', text: ev.text })
         break

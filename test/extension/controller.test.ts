@@ -11,6 +11,7 @@ function fakeHost(overrides: Partial<Host> = {}) {
     modes: () => 'none',
     isIdle: () => true,
     hasPendingMessages: () => false,
+    sideQuestion: async q => { calls.push(['sideQuestion', q]); return 'side answer' },
     sendUserMessage: t => { calls.push(['sendUserMessage', t]) },
     abort: () => { calls.push(['abort']) },
     setModel: async s => { calls.push(['setModel', s]); return 'anthropic/haiku' },
@@ -115,6 +116,41 @@ describe('commands', () => {
     c.onAgentEnd([])
     c.settleQueue()
     expect(events().filter(e => e.kind === 'queue')).toEqual([{ kind: 'queue', items: [], unsent: ['wait for me'] }])
+  })
+
+  test('btw answers a side question without sending a message: the answer streams, then the final reply', async () => {
+    let t = 0
+    let finish!: (reply: string) => void
+    let push!: (d: string) => void
+    const { host, calls } = fakeHost({ sideQuestion: (_q, onText) => { push = onText; return new Promise(r => { finish = r }) } })
+    const c = new RemoteController(host, send, () => t)
+    await c.handleCommand('b1', { kind: 'btw', text: '  what ticket is PR 1057?  ' })
+    expect(acks()).toEqual([{ type: 'ack', commandId: 'b1', ok: true, data: { id: 'btw-0-1' } }])
+    push('It is ')
+    t = 500
+    push('BOX-')
+    t = 600
+    push('12')
+    finish('It is BOX-12.\n')
+    await Promise.resolve()
+    expect(calls).toEqual([])
+    const base = { kind: 'btw' as const, id: 'btw-0-1', question: 'what ticket is PR 1057?' }
+    expect(events()).toEqual([
+      { ...base, answer: '', done: false },
+      { ...base, answer: 'It is BOX-', done: false },
+      { ...base, answer: 'It is BOX-12.', done: true },
+    ])
+    sent = []
+    await c.handleCommand('b2', { kind: 'btw', text: ' ' })
+    expect(acks()).toEqual([{ type: 'ack', commandId: 'b2', ok: false, error: 'the question is empty' }])
+  })
+
+  test('a side question that fails says why and stops waiting', async () => {
+    const { host } = fakeHost({ sideQuestion: async () => { throw new Error('model unavailable') } })
+    const c = new RemoteController(host, send, () => 0)
+    await c.handleCommand('b1', { kind: 'btw', text: 'status?' })
+    await new Promise(r => setTimeout(r, 0))
+    expect(events().at(-1)).toEqual({ kind: 'btw', id: 'btw-0-1', question: 'status?', answer: '', done: true, error: 'Could not answer: model unavailable' })
   })
 
   test('set_model reports the resolved id and emits state', async () => {

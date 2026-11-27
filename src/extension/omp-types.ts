@@ -30,6 +30,8 @@ export interface CtxLike {
   isIdle(): boolean
   /** Messages queued while the agent works that it has not taken yet. */
   hasPendingMessages?(): boolean
+  /** OMP's /btw pipeline: one side turn on the conversation so far; nothing is added to the session. */
+  runEphemeralTurn?(options: { promptText: string; onTextDelta?: (delta: string) => void | Promise<void>; signal?: AbortSignal }): Promise<{ replyText: string }>
   abort(): void
   compact(focus?: string): unknown
   getContextUsage?(): { percent?: number; tokens?: number; contextWindow?: number } | undefined

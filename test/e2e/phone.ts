@@ -91,6 +91,17 @@ export class Phone {
     await cdp.detach()
   }
 
+  /** A finger held still on the middle of `selector` for `ms`, then lifted (a long press). */
+  async press(selector: string, ms = 600): Promise<void> {
+    const box = (await this.page.locator(selector).first().boundingBox())!
+    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    const cdp = await this.context.newCDPSession(this.page)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
+    await Bun.sleep(ms)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await cdp.detach()
+  }
+
   /** A finger tap (touch events, then the compatibility mouse events and click Chrome derives from them). */
   tap(selector: string): Promise<void> {
     return this.page.tap(selector)

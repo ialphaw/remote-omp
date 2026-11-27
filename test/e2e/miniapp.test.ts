@@ -496,4 +496,66 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     await phone.page.waitForFunction(() => document.querySelectorAll('.msg.user.queued').length === 0)
     expect(await phone.page.textContent('.msg.note.error')).toBe('Not sent: the run stopped before the agent read “and the metrics”')
   })
+
+  test('/btw in the message box asks a side question: an answer card, no message to the agent', async () => {
+    fx.registry.connect({ sessionId: 's10', title: 'Btw', cwd: '/work/btw', model: 'anthropic/claude-opus', thinking: 'low' })
+    for (let n = 1; n <= 4; n++) fx.registry.applyEvent('s10', { kind: 'assistant_message', text: `Reply ${n}` })
+    fx.registry.applyEvent('s10', { kind: 'run_start', at: Date.now() })
+    await phone.page.reload()
+    await phone.openSession('Btw')
+    await phone.openKeyboard()
+    await phone.page.keyboard.type('/btw what is the ticket for PR 1057?')
+    await phone.tap('.composer .send')
+    await phone.page.waitForSelector('.msg.btw .btw-wait')
+    expect(await phone.page.textContent('.msg.btw .btw-q')).toBe('what is the ticket for PR 1057?')
+    await phone.page.waitForSelector('.msg.btw .md strong')
+    expect(await phone.page.textContent('.msg.btw .md')).toBe('It is BOX-12.')
+    expect(fx.commands).toEqual([['s10', { kind: 'btw', text: 'what is the ticket for PR 1057?' }]])
+    expect(await phone.page.locator('.msg.user, .msg.user.queued').count()).toBe(0)
+    expect(await phone.page.inputValue('.composer textarea')).toBe('')
+
+    // A bare /btw asks for the question and sends nothing.
+    await phone.page.keyboard.type('/btw')
+    await phone.tap('.composer .send')
+    await phone.page.waitForTimeout(200)
+    expect(fx.commands.length).toBe(1)
+    expect(await phone.page.inputValue('.composer textarea')).toBe('/btw')
+  })
+
+  test('copy: a message, a code block, a link (long press); a drag with text selected keeps the selection, not a swipe back', async () => {
+    fx.registry.connect({ sessionId: 's11', title: 'Copying', cwd: '/work/copy', model: 'anthropic/claude-opus', thinking: 'low' })
+    for (let n = 1; n <= 3; n++) fx.registry.applyEvent('s11', { kind: 'assistant_message', text: `Reply ${n}` })
+    fx.registry.applyEvent('s11', { kind: 'assistant_message', text: 'Run this:\n\n```\nmake deploy\n```\n\nDocs: https://example.com/docs' })
+    await phone.page.reload()
+    await phone.page.evaluate(() => {
+      const w = window as unknown as { __copied: string[] }
+      w.__copied = []
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t: string) => { w.__copied.push(t) } } })
+    })
+    await phone.openSession('Copying')
+    const copied = () => phone.page.evaluate(() => (window as unknown as { __copied: string[] }).__copied)
+    const last = '.msg.agent:last-of-type'
+    await phone.tap(`${last} > .copy-btn`)
+    await phone.tap(`${last} .md-code-wrap .copy-btn`)
+    const opened = await phone.page.evaluate(() => { const w = window as unknown as { __opened: string[]; Telegram: { WebApp: { openLink: (u: string) => void } } }; w.__opened = []; w.Telegram.WebApp.openLink = u => { w.__opened.push(u) }; return true })
+    expect(opened).toBe(true)
+    await phone.press(`${last} a`)
+    await phone.page.waitForTimeout(150)
+    expect(await copied()).toEqual(['Run this:\n\n```\nmake deploy\n```\n\nDocs: https://example.com/docs', 'make deploy', 'https://example.com/docs'])
+    expect(await phone.page.evaluate(() => (window as unknown as { __opened: string[] }).__opened)).toEqual([])
+    expect(await phone.page.textContent('#toast')).toBe('✓ Link copied')
+
+    // Text selected in a reply: dragging right moves the selection handles; the chat stays open.
+    await phone.page.evaluate(() => {
+      const p = document.querySelectorAll('.msg.agent .md')[1]!
+      const r = document.createRange()
+      r.selectNodeContents(p)
+      getSelection()!.removeAllRanges()
+      getSelection()!.addRange(r)
+    })
+    await phone.swipe(40, 300, 320, 300)
+    await phone.page.waitForTimeout(300)
+    expect(await phone.visible('.composer textarea')).toBe(true)
+    expect(await phone.page.evaluate(() => String(getSelection()))).toContain('Reply 2')
+  })
 })

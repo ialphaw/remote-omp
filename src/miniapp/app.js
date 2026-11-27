@@ -153,6 +153,42 @@ function toast(text) {
   toast.timer = setTimeout(() => { t.hidden = true }, 2500)
 }
 
+/** A touch held this long before moving is a long press: text selection or copying a link, never a swipe. */
+const LONG_PRESS_MS = 450
+
+/** Whether you have text selected (then a drag is extending the selection, not a swipe). */
+function hasSelection() {
+  const s = window.getSelection?.()
+  return Boolean(s && !s.isCollapsed && String(s).trim())
+}
+
+/**
+ * Copies text to the phone's clipboard. Telegram's webview can refuse the Clipboard API, so a hidden read-only
+ * textarea (no keyboard) with execCommand('copy') is the fallback.
+ */
+async function copyText(text, done = 'Copied') {
+  let ok = false
+  try {
+    await navigator.clipboard.writeText(text)
+    ok = true
+  } catch {
+    const area = h('textarea', { class: 'copy-buffer', readonly: '', 'aria-hidden': 'true', tabindex: '-1' })
+    area.value = text
+    document.body.append(area)
+    area.select()
+    area.setSelectionRange?.(0, text.length)
+    try { ok = document.execCommand('copy') } catch { ok = false }
+    area.remove()
+  }
+  toast(ok ? `✓ ${done}` : '✗ Could not copy')
+  if (ok) hapticTap()
+}
+
+/** A small copy button (a CSS-drawn icon) for a message or a code block. */
+function copyButton(getText, label, done) {
+  return h('button', { class: 'copy-btn', type: 'button', 'aria-label': label, onclick: e => { e.stopPropagation(); copyText(getText(), done) } })
+}
+
 /** `okText` null: no toast on success (the result is already visible, e.g. a sent prompt). */
 async function command(cmd, okText) {
   try {
@@ -593,6 +629,17 @@ function sendPrompt() {
   const text = elements.input.value.trim()
   const files = state.attachments
   if ((!text && !files.length) || elements.input.disabled) return
+  // `/btw question`, as in the TUI: a side question, not a message to the agent.
+  const btw = text.match(/^\/btw(?:\s+([\s\S]*))?$/i)
+  if (btw) {
+    if (!btw[1]?.trim()) return toast('Type your question after /btw')
+    if (files.length) return toast('📎 Attachments do not go with /btw')
+    elements.input.value = ''
+    fitInput()
+    state.composerDraft = ''
+    syncSendButton()
+    return sideQuestion(btw[1].trim())
+  }
   elements.input.value = ''
   fitInput()
   state.composerDraft = ''
@@ -600,6 +647,15 @@ function sendPrompt() {
   renderTray()
   syncSendButton()
   return deliverPrompt(text, files)
+}
+
+/**
+ * OMP's /btw: the agent answers from the conversation so far, even mid-run, and neither the question nor the answer
+ * joins the conversation. The answer appears in the chat as a side card as it streams.
+ */
+function sideQuestion(question) {
+  state.stickToEnd = true
+  return command({ kind: 'btw', text: question }, null)
 }
 
 /** Same text as ATTACHED_MARK in src/protocol/messages.ts: the daemon appends it, with the file paths, to a prompt with files. */
@@ -1055,7 +1111,7 @@ function updateStale(d) {
 function itemId(i, index) {
   return String(i.id ?? `${i.at ?? 0}:${i.kind}:${index}`)
 }
-const itemSignature = i => JSON.stringify([i.text || '', Boolean(i.isError), Boolean(i.hasBody), i.badge || ''])
+const itemSignature = i => JSON.stringify([i.text || '', Boolean(i.isError), Boolean(i.hasBody), i.badge || '', i.question || '', Boolean(i.answering)])
 const toolKey = id => `${state.sessionId}:${id}`
 
 async function loadTool(i, id) {
@@ -1123,12 +1179,19 @@ function logLine(i, id) {
         ...(isOpen ? toolBody(i, id) : [])))
   }
   if (i.kind === 'user') return h('div', { class: 'msg user', 'data-id': id }, userBubble(i.text))
+  if (i.kind === 'btw') return h('div', { class: `msg btw${i.isError ? ' error' : ''}`, 'data-id': id },
+    h('div', { class: 'btw-head' }, h('b', {}, 'btw'), ' · side question, not in the conversation'),
+    h('div', { class: 'btw-q' }, i.question || ''),
+    i.answering && !i.text
+      ? h('div', { class: 'btw-wait' }, h('span', { class: 'think-dots', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')), 'Answering…')
+      : h('div', { class: 'md' }, ...md(i.text || '')),
+    i.answering || !i.text ? null : copyButton(() => i.text, 'Copy answer', 'Answer copied'))
   if (i.kind === 'notice' && i.badge) {
     const icon = i.badge === 'compacted' || i.badge === 'job-done' ? '✓' : i.badge === 'compaction-failed' || i.badge === 'job-failed' ? '✗' : '🗜'
     return h('div', { class: `msg badge-line ${i.badge}`, 'data-id': id }, h('span', { class: 'badge' }, h('b', { 'aria-hidden': 'true' }, icon), i.text))
   }
   if (i.kind === 'notice') return h('div', { class: `msg note${i.isError ? ' error' : ''}`, 'data-id': id }, i.text)
-  return h('div', { class: `msg agent${i.isError ? ' error' : ''}`, 'data-id': id }, h('div', { class: 'md' }, ...md(i.text)))
+  return h('div', { class: `msg agent${i.isError ? ' error' : ''}`, 'data-id': id }, h('div', { class: 'md' }, ...md(i.text)), copyButton(() => i.text, 'Copy message', 'Message copied'))
 }
 
 function patchTool(i, id) {
@@ -1433,7 +1496,8 @@ function swipe(node, { axis, sign, start, move, end }) {
   let t = null
   node.addEventListener('touchstart', e => {
     const p = e.touches[0]
-    t = e.touches.length === 1 && start(e) ? { x: p.clientX, y: p.clientY, on: false, d: 0, at: 0, v: 0 } : null
+    // Not while text is selected: dragging then moves the selection handles.
+    t = e.touches.length === 1 && !hasSelection() && start(e) ? { x: p.clientX, y: p.clientY, on: false, d: 0, at: 0, v: 0, t0: e.timeStamp } : null
   }, { passive: true })
   node.addEventListener('touchmove', e => {
     if (!t) return
@@ -1442,6 +1506,8 @@ function swipe(node, { axis, sign, start, move, end }) {
     const across = axis === 'x' ? p.clientY - t.y : p.clientX - t.x
     if (!t.on) {
       if (Math.abs(along) < 10 && Math.abs(across) < 10) return
+      // Held first (selecting text, or copying a link): not a swipe.
+      if (e.timeStamp - t.t0 > LONG_PRESS_MS || hasSelection()) { t = null; return }
       if (along * sign < 10 || Math.abs(along) < Math.abs(across) * 1.3) { t = null; return }
       t.on = true
     }
@@ -1713,13 +1779,31 @@ function commandContent(d) {
     h('h3', {}, 'Session'),
     h('div', { class: 'control-row' },
       h('button', { class: 'action', onclick: compact }, 'Compact'),
+      h('button', { class: 'action', onclick: () => { const q = takeComposerText(); if (!q) return toast('Type the question in the message box, then tap Side question'); setSheet(null); sideQuestion(q) } }, 'Side question (/btw)'),
       h('button', { class: 'action stop', onclick: () => command({ kind: 'abort' }, 'Stopped') }, 'Stop turn'),
       h('button', { class: 'action stop', onclick: async () => { if (await confirmAction('Turn remote off for this session?')) command({ kind: 'remote_off' }, 'Remote off').then(back) } }, 'Remote off')),
   ]
 }
 
+/**
+ * A link: a tap opens it (through Telegram), a long press copies it. Telegram's webview shows no copy menu for links.
+ */
 function link(text, url) {
-  return h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', onclick: e => { if (tg?.openLink) { e.preventDefault(); tg.openLink(url) } } }, text)
+  let pressedAt = 0
+  return h('a', {
+    href: url, target: '_blank', rel: 'noopener noreferrer',
+    ontouchstart: e => { pressedAt = e.timeStamp },
+    ontouchmove: () => { pressedAt = 0 },
+    ontouchend: e => {
+      const held = pressedAt && e.timeStamp - pressedAt >= LONG_PRESS_MS
+      pressedAt = 0
+      if (!held) return
+      e.preventDefault()
+      copyText(url, 'Link copied')
+    },
+    oncontextmenu: e => e.preventDefault(),
+    onclick: e => { if (tg?.openLink) { e.preventDefault(); tg.openLink(url) } },
+  }, text)
 }
 
 function mdInline(text) {
@@ -1877,7 +1961,9 @@ function md(src) {
       const code = h('pre', { class: 'md-code' }, h('code', {}, body.join('\n')))
       // A finished ```mermaid block (or an unlabelled one that starts like a diagram) is drawn; a block still
       // streaming in stays code until its closing fence arrives.
-      out.push(closed && (lang === 'mermaid' || (!lang && MERMAID_START.test(body.find(l => l.trim()) || ''))) ? diagram(body.join('\n'), code) : code)
+      out.push(closed && (lang === 'mermaid' || (!lang && MERMAID_START.test(body.find(l => l.trim()) || '')))
+        ? diagram(body.join('\n'), code)
+        : h('div', { class: 'md-code-wrap' }, code, copyButton(() => body.join('\n'), 'Copy code', 'Code copied')))
       continue
     }
     const head = line.match(MD_HEAD)

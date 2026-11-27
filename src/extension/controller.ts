@@ -37,6 +37,8 @@ export interface Host {
   listModels(): string[]
   /** Sets the OMP session's name (what the TUI and the session list show). */
   rename(title: string): Promise<void>
+  /** OMP's /btw: answers from the conversation so far without joining it; `onText` gets the answer as it streams. */
+  sideQuestion(question: string, onText: (delta: string) => void): Promise<string>
   contextUsage(): Pick<Usage, 'contextPercent' | 'tokens' | 'contextWindow'>
   /** Entries of the session's current branch, oldest first (OMP `sessionManager.getBranch()`). */
   history(): unknown[]
@@ -203,6 +205,8 @@ export function historyFromEntries(entries: unknown[], limit = HISTORY_MAX): His
 }
 
 const SUMMARY_MAX = 800
+/** A streaming side answer (/btw) goes to the phone at most this often. */
+const BTW_STREAM_MS = 400
 const PLAN_MAX = 20_000
 
 interface PendingAsk {
@@ -247,6 +251,7 @@ export class RemoteController {
    * first. OMP queues them; each joins the conversation (a user `message_end`) when the agent takes it.
    */
   private queued: string[] = []
+  private btwSeq = 0
 
   constructor(
     private readonly host: Host,
@@ -417,7 +422,35 @@ export class RemoteController {
         this.emitState()
         return { ok: true, data: { title } }
       }
+      case 'btw': {
+        const question = c.text.trim()
+        if (!question) return { ok: false, error: 'the question is empty' }
+        const id = `btw-${this.now()}-${++this.btwSeq}`
+        this.sideQuestion(id, question)
+        return { ok: true, data: { id } }
+      }
     }
+  }
+
+  /**
+   * Answers a side question the way OMP's /btw does: from the conversation so far, while the agent keeps working,
+   * without adding either to the session. The answer streams to the phone, at most every BTW_STREAM_MS.
+   */
+  private sideQuestion(id: string, question: string): void {
+    const emit = (answer: string, done: boolean, error?: string) =>
+      this.event({ kind: 'btw', id, question, answer, done, ...(error ? { error } : {}) })
+    emit('', false)
+    let answer = ''
+    let sentAt = this.now()
+    this.host.sideQuestion(question, delta => {
+      answer += delta
+      if (this.now() - sentAt < BTW_STREAM_MS) return
+      sentAt = this.now()
+      emit(answer, false)
+    }).then(
+      reply => emit(reply.trim() || answer.trim(), true),
+      err => emit(answer, true, `Could not answer: ${err instanceof Error ? err.message : String(err)}`),
+    )
   }
 
   emitState(): void {

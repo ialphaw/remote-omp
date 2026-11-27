@@ -96,6 +96,12 @@ export function startFixture() {
       }
       // OMP renames the session and the extension reports the new name.
       if (command.kind === 'rename') registry.applyEvent(sessionId, { kind: 'state', model: 'anthropic/claude-opus', thinking: 'low', modes: 'none', title: command.title })
+      // A side question: the extension reports it at once, then the answer as it streams in.
+      if (command.kind === 'btw') {
+        const q = { kind: 'btw' as const, id: `btw-${commands.length}`, question: command.text }
+        registry.applyEvent(sessionId, { ...q, answer: '', done: false })
+        setTimeout(() => registry.applyEvent(sessionId, { ...q, answer: 'It is **BOX-12**.', done: true }), 600)
+      }
       return { ok: true }
     },
   })

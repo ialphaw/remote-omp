@@ -155,6 +155,13 @@ const host: Host = {
     if (!p.setSessionName) throw new Error('this OMP cannot rename sessions')
     await p.setSessionName(title)
   },
+  // Same pipeline as OMP's /btw (its tool catalog kept, for the prompt cache); nothing joins the session.
+  sideQuestion: async (question, onText) => {
+    const { c } = need()
+    if (!c.runEphemeralTurn) throw new Error('this OMP cannot answer side questions (update OMP)')
+    const { replyText } = await c.runEphemeralTurn({ promptText: question, onTextDelta: onText })
+    return replyText
+  },
   contextUsage: () => {
     const usage = need().c.getContextUsage?.()
     const tokens = typeof usage?.tokens === 'number' ? usage.tokens : undefined

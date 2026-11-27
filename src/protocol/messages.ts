@@ -91,6 +91,11 @@ export type SessionEvent =
    * `unsent`: ones dropped because the run stopped before the agent took them.
    */
   | { kind: 'queue'; items: string[]; unsent?: string[] }
+  /**
+   * A side question (OMP's /btw): answered from the conversation so far, never added to it. Sent when asked, as the
+   * answer streams in, and when done (`error` when it failed).
+   */
+  | { kind: 'btw'; id: string; question: string; answer: string; done: boolean; error?: string }
   | { kind: 'assistant_message'; text: string }
   | { kind: 'tool_start'; toolCallId: string; toolName: string; summary: string; detail: string }
   | { kind: 'tool_end'; toolCallId: string; toolName: string; isError: boolean; output: string; images?: ToolImage[] }
@@ -147,9 +152,11 @@ export type Command =
   | { kind: 'list_models' }
   | { kind: 'remote_off' }
   | { kind: 'rename'; title: string }
+  /** A side question (OMP's /btw); the answer comes back as `btw` events. */
+  | { kind: 'btw'; text: string }
 
 export const COMMAND_KINDS: ReadonlySet<string> = new Set([
-  'prompt', 'abort', 'set_model', 'set_thinking', 'compact', 'mode', 'answer_ask', 'resolve_plan', 'list_models', 'remote_off', 'rename',
+  'prompt', 'abort', 'set_model', 'set_thinking', 'compact', 'mode', 'answer_ask', 'resolve_plan', 'list_models', 'remote_off', 'rename', 'btw',
 ])
 
 export interface Ack {
