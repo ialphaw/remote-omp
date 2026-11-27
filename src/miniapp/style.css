@@ -231,10 +231,15 @@ button { cursor: pointer; }
   -webkit-user-select: text !important;
   user-select: text !important;
   -webkit-touch-callout: default !important;
-  /* iOS draws the selection handles and highlight in caret-color; Telegram's webview tint is white (invisible here). */
-  caret-color: var(--accent);
 }
+/* Desktop browsers; iOS ignores it for plain text (app.js drawSelection() paints the selection there). */
 ::selection { background: rgb(59 130 196 / .3); }
+/* The app's own selection marks (iOS draws its native ones in Telegram's white tint, invisible here). */
+.sel-layer { position: fixed; inset: 0; z-index: 60; pointer-events: none; }
+.sel-layer > div { position: fixed; pointer-events: none; }
+.sel-mark { background: rgb(59 130 196 / .3); border-radius: 2px; mix-blend-mode: multiply; }
+.sel-bar { background: var(--accent); border-radius: 1px; }
+.sel-knob { background: var(--accent); border-radius: 50%; box-shadow: 0 0 0 2px rgb(255 255 255 / .9); }
 /* The btw sheet: its own question box (16px, so iOS does not zoom). */
 .btw-hint { margin: 0 0 10px; color: var(--muted); font-size: 13px; line-height: 1.45; }
 .btw-input { width: 100%; min-height: 84px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); caret-color: var(--accent); font: inherit; font-size: 16px; resize: none; }

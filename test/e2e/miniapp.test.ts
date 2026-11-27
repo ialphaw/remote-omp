@@ -546,7 +546,7 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
 
   test('chat text is selectable despite Telegram iOS\'s injected user-select:none; buttons are not; no copy buttons', async () => {
     fx.registry.connect({ sessionId: 's11', title: 'Selecting', cwd: '/work/copy', model: 'anthropic/claude-opus', thinking: 'low' })
-    for (let n = 1; n <= 3; n++) fx.registry.applyEvent('s11', { kind: 'assistant_message', text: `Reply ${n}` })
+    for (let n = 1; n <= 12; n++) fx.registry.applyEvent('s11', { kind: 'assistant_message', text: `Reply ${n}` })
     fx.registry.applyEvent('s11', { kind: 'assistant_message', text: 'Run **this**:\n\n```\nmake deploy\n```\n\nDocs: https://example.com/docs' })
     await phone.page.reload()
     await phone.openSession('Selecting')
@@ -570,5 +570,33 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     await phone.page.waitForTimeout(300)
     expect(await phone.visible('.composer textarea')).toBe(true)
     expect(await phone.page.evaluate(() => String(getSelection()))).toContain('Reply 2')
+
+    // iOS paints its own selection in Telegram's white tint (invisible): the app draws a blue one over the text.
+    await phone.page.evaluate(() => {
+      const strong = document.querySelector('.msg.agent:last-of-type strong')!
+      const r = document.createRange()
+      r.setStart(strong.previousSibling!, 1)
+      r.setEnd(strong.firstChild!, 2)
+      getSelection()!.removeAllRanges()
+      getSelection()!.addRange(r)
+    })
+    // (The earlier "Reply 2" selection had one mark: wait for this one's two.)
+    await phone.page.waitForFunction(() => document.querySelectorAll('.sel-layer .sel-knob').length === 2 && document.querySelectorAll('.sel-layer .sel-mark').length === 2)
+    const marks = await phone.page.evaluate(() => {
+      const box = (el: Element) => { const r = el.getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right), top: Math.round(r.top), bottom: Math.round(r.bottom) } }
+      const range = getSelection()!.getRangeAt(0).getBoundingClientRect()
+      return { marks: Array.from(document.querySelectorAll('.sel-layer .sel-mark'), box), range: { left: Math.round(range.left), right: Math.round(range.right) }, bars: Array.from(document.querySelectorAll('.sel-layer .sel-bar'), box) }
+    })
+    // "un " and "th": one mark per text node, together exactly the selected span; bars at its two ends.
+    expect(marks.marks.length).toBe(2)
+    expect(marks.marks[0]!.left).toBe(marks.range.left)
+    expect(marks.marks[1]!.right).toBe(marks.range.right)
+    expect(marks.bars.map(b => b.left + 1)).toEqual([marks.range.left, marks.range.right])
+    // Scrolling moves the marks with the text; clearing the selection removes them.
+    const before = marks.marks[0]!.top
+    await phone.page.evaluate(() => { document.querySelector('.scroller')!.scrollTop -= 40 })
+    await phone.page.waitForFunction(t => Math.round(document.querySelector('.sel-layer .sel-mark')?.getBoundingClientRect().top ?? -1) !== t, before)
+    await phone.page.evaluate(() => getSelection()!.removeAllRanges())
+    await phone.page.waitForFunction(() => document.querySelectorAll('.sel-layer > *').length === 0)
   })
 })

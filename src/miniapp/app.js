@@ -2419,6 +2419,68 @@ if (appRoot) swipe(appRoot, {
     setTimeout(go, 200)
   },
 })
+
+/**
+ * Text selection you can see. iOS draws the selection (highlight and handles) natively in the web view's tint, and
+ * Telegram's is white: on this light chat it was invisible, and neither ::selection nor caret-color changes it for
+ * plain text. So the app draws its own: a blue highlight over each selected line, and a blue bar with a knob at each
+ * end, under where iOS puts its (still draggable, white) handles. Redrawn on every selection change and scroll, and
+ * clipped to the chat (or sheet) the selection is in. Only marks: nothing here takes touches.
+ */
+function drawSelection() {
+  selectionFrame = 0
+  const layer = selectionLayer || (selectionLayer = document.body.appendChild(h('div', { class: 'sel-layer', 'aria-hidden': 'true' })))
+  const s = window.getSelection?.()
+  const anchor = s?.anchorNode && (s.anchorNode.nodeType === 1 ? s.anchorNode : s.anchorNode.parentElement)
+  const host = anchor?.closest?.('.scroller, .sheet-body')
+  // Text boxes show their own selection (and the browser reports it oddly here): leave them alone.
+  if (!s || s.isCollapsed || !s.rangeCount || !host || document.activeElement?.matches?.('textarea, input')) return layer.replaceChildren()
+  const range = s.getRangeAt(0)
+  const box = host.getBoundingClientRect()
+  // One rect per line of each selected text node; element rects would paint whole paragraphs.
+  const rects = []
+  const root = range.commonAncestorContainer
+  const walker = document.createTreeWalker(root.nodeType === 3 ? root.parentNode : root, NodeFilter.SHOW_TEXT)
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!range.intersectsNode(node)) continue
+    const part = document.createRange()
+    part.setStart(node, node === range.startContainer ? range.startOffset : 0)
+    part.setEnd(node, node === range.endContainer ? range.endOffset : node.length)
+    for (const r of part.getClientRects()) if (r.width > 0.5 && r.height > 0) rects.push(r)
+  }
+  if (!rects.length) return layer.replaceChildren()
+  const marks = []
+  const place = (cls, left, top, width, height) => {
+    const bottom = Math.min(top + height, box.bottom)
+    top = Math.max(top, box.top)
+    if (bottom <= top) return
+    const el = h('div', { class: cls })
+    el.style.cssText = `left:${left}px;top:${top}px;width:${width}px;height:${bottom - top}px`
+    marks.push(el)
+  }
+  for (const r of rects) place('sel-mark', r.left, r.top, r.width, r.height)
+  const first = rects[0]
+  const last = rects[rects.length - 1]
+  // iOS puts the start knob above the first line and the end knob below the last.
+  place('sel-bar', first.left - 1, first.top, 2, first.height)
+  place('sel-knob', first.left - 6, first.top - 11, 12, 12)
+  place('sel-bar', last.right - 1, last.top, 2, last.height)
+  place('sel-knob', last.right - 6, last.bottom - 1, 12, 12)
+  layer.replaceChildren(...marks)
+  // While something is selected, follow the text every frame: screens slide in, messages rise, the keyboard
+  // resizes the chat, and none of that fires a selection or scroll event.
+  selectionFrame = requestAnimationFrame(drawSelection)
+}
+let selectionLayer = null
+let selectionFrame = 0
+const queueSelection = () => { if (!selectionFrame) selectionFrame = requestAnimationFrame(drawSelection) }
+// Touch screens only: desktop browsers draw ::selection themselves.
+if (typeof document !== 'undefined' && document.body && document.addEventListener && window.matchMedia?.('(pointer: coarse)').matches) {
+  document.addEventListener('selectionchange', queueSelection)
+  // Capture: the chat scrolls inside its own element, not the page.
+  document.addEventListener('scroll', queueSelection, true)
+  window.addEventListener('resize', queueSelection)
+}
 setInterval(() => { if (document.visibilityState === 'visible') refresh() }, 2500)
 setInterval(() => perf.flush(), 10_000)
 if (typeof document !== 'undefined' && document.addEventListener) document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') perf.flush() })
