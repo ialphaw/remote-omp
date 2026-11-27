@@ -582,9 +582,8 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     })
     // (The earlier "Reply 2" selection had one mark: wait for this one's two.)
     await phone.page.waitForFunction(() => document.querySelectorAll('.sel-layer .sel-mark').length === 2)
-    // Only iOS's own knobs: a second, app-drawn circle beside them read as two handles.
     expect(await phone.page.locator('.sel-layer .sel-bar').count()).toBe(2)
-    expect(await phone.page.locator('.sel-layer > :not(.sel-mark, .sel-bar)').count()).toBe(0)
+    expect(await phone.page.locator('.sel-layer .sel-knob').count()).toBe(2)
     const marks = await phone.page.evaluate(() => {
       const box = (el: Element) => { const r = el.getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right), top: Math.round(r.top), bottom: Math.round(r.bottom) } }
       const range = getSelection()!.getRangeAt(0).getBoundingClientRect()
