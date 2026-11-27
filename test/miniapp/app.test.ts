@@ -282,14 +282,14 @@ describe('Mini App chat', () => {
     await h.initialRefresh
     await h.app.open('s1')
     expect(find(h.root, el => el.className === 'msg user')?.textContent).toContain('show two options')
-    expect(all(h.root, el => el.className.split(' ').includes('chip')).map(el => el.dataset.k)).toEqual(['model', 'compact', 'mode'])
+    expect(all(h.root, el => el.className.split(' ').includes('chip')).map(el => el.dataset.k)).toEqual(['model', 'compact', 'btw', 'mode'])
     detail = { ...detail, status: 'working' }
     routes['/api/sessions/s1'] = detail
     await h.app.refresh()
-    expect(all(h.root, el => el.className.split(' ').includes('chip')).map(el => el.dataset.k)).toEqual(['stop', 'model', 'compact', 'mode'])
+    expect(all(h.root, el => el.className.split(' ').includes('chip')).map(el => el.dataset.k)).toEqual(['stop', 'model', 'compact', 'btw', 'mode'])
     routes['/api/sessions/s1'] = { ...detail, status: 'waiting' }
     await h.app.refresh()
-    expect(all(h.root, el => el.className.split(' ').includes('chip')).map(el => el.dataset.k)).toEqual(['stop', 'model', 'compact', 'mode'])
+    expect(all(h.root, el => el.className.split(' ').includes('chip')).map(el => el.dataset.k)).toEqual(['stop', 'model', 'compact', 'btw', 'mode'])
   })
 
   test('the info button shows how full the context is, amber from 80%', async () => {

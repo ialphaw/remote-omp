@@ -112,7 +112,13 @@ export function startFixture() {
     BackButton: { show() {}, hide() {}, onClick() {} }, HapticFeedback: { impactOccurred() {}, notificationOccurred() {} },
     // Telegram's confirm popup: records the question and answers with window.__confirmAnswer (default yes).
     showConfirm(message, done) { (window.__confirms = window.__confirms || []).push(message); done(window.__confirmAnswer ?? true) },
-  } }`
+  } }
+  // What Telegram for iOS injects at document end into every Mini App (Telegram-iOS WebAppWebView.swift).
+  document.addEventListener('DOMContentLoaded', () => {
+    const style = document.createElement('style')
+    style.textContent = '*{-webkit-touch-callout:none;} :not(input):not(textarea):not([contenteditable="true"]){-webkit-user-select:none;}'
+    document.head.appendChild(style)
+  })`
   const server = Bun.serve({
     hostname: '127.0.0.1',
     port: 0,

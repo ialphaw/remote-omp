@@ -153,40 +153,13 @@ function toast(text) {
   toast.timer = setTimeout(() => { t.hidden = true }, 2500)
 }
 
-/** A touch held this long before moving is a long press: text selection or copying a link, never a swipe. */
+/** A touch held this long before moving is a long press (selecting text), never a swipe. */
 const LONG_PRESS_MS = 450
 
 /** Whether you have text selected (then a drag is extending the selection, not a swipe). */
 function hasSelection() {
   const s = window.getSelection?.()
   return Boolean(s && !s.isCollapsed && String(s).trim())
-}
-
-/**
- * Copies text to the phone's clipboard. Telegram's webview can refuse the Clipboard API, so a hidden read-only
- * textarea (no keyboard) with execCommand('copy') is the fallback.
- */
-async function copyText(text, done = 'Copied') {
-  let ok = false
-  try {
-    await navigator.clipboard.writeText(text)
-    ok = true
-  } catch {
-    const area = h('textarea', { class: 'copy-buffer', readonly: '', 'aria-hidden': 'true', tabindex: '-1' })
-    area.value = text
-    document.body.append(area)
-    area.select()
-    area.setSelectionRange?.(0, text.length)
-    try { ok = document.execCommand('copy') } catch { ok = false }
-    area.remove()
-  }
-  toast(ok ? `✓ ${done}` : '✗ Could not copy')
-  if (ok) hapticTap()
-}
-
-/** A small copy button (a CSS-drawn icon) for a message or a code block. */
-function copyButton(getText, label, done) {
-  return h('button', { class: 'copy-btn', type: 'button', 'aria-label': label, onclick: e => { e.stopPropagation(); copyText(getText(), done) } })
 }
 
 /** `okText` null: no toast on success (the result is already visible, e.g. a sent prompt). */
@@ -1080,6 +1053,7 @@ function updateHeader(d) {
     if (!offline) chips.push(
       h('button', { class: 'chip', 'data-k': 'model', onclick: openPalette }, 'Model'),
       h('button', { class: 'chip', 'data-k': 'compact', onclick: compact }, 'Compact'),
+      h('button', { class: 'chip', 'data-k': 'btw', onclick: () => setSheet('btw') }, 'btw'),
       h('button', { class: 'chip', 'data-k': 'mode', onclick: openPalette }, 'Mode'))
     elements.chips.replaceChildren(...chips)
     elements.chips.hidden = chips.length === 0
@@ -1184,14 +1158,13 @@ function logLine(i, id) {
     h('div', { class: 'btw-q' }, i.question || ''),
     i.answering && !i.text
       ? h('div', { class: 'btw-wait' }, h('span', { class: 'think-dots', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')), 'Answering…')
-      : h('div', { class: 'md' }, ...md(i.text || '')),
-    i.answering || !i.text ? null : copyButton(() => i.text, 'Copy answer', 'Answer copied'))
+      : h('div', { class: 'md' }, ...md(i.text || '')))
   if (i.kind === 'notice' && i.badge) {
     const icon = i.badge === 'compacted' || i.badge === 'job-done' ? '✓' : i.badge === 'compaction-failed' || i.badge === 'job-failed' ? '✗' : '🗜'
     return h('div', { class: `msg badge-line ${i.badge}`, 'data-id': id }, h('span', { class: 'badge' }, h('b', { 'aria-hidden': 'true' }, icon), i.text))
   }
   if (i.kind === 'notice') return h('div', { class: `msg note${i.isError ? ' error' : ''}`, 'data-id': id }, i.text)
-  return h('div', { class: `msg agent${i.isError ? ' error' : ''}`, 'data-id': id }, h('div', { class: 'md' }, ...md(i.text)), copyButton(() => i.text, 'Copy message', 'Message copied'))
+  return h('div', { class: `msg agent${i.isError ? ' error' : ''}`, 'data-id': id }, h('div', { class: 'md' }, ...md(i.text)))
 }
 
 function patchTool(i, id) {
@@ -1506,7 +1479,7 @@ function swipe(node, { axis, sign, start, move, end }) {
     const across = axis === 'x' ? p.clientY - t.y : p.clientX - t.x
     if (!t.on) {
       if (Math.abs(along) < 10 && Math.abs(across) < 10) return
-      // Held first (selecting text, or copying a link): not a swipe.
+      // Held first (selecting text): not a swipe.
       if (e.timeStamp - t.t0 > LONG_PRESS_MS || hasSelection()) { t = null; return }
       if (along * sign < 10 || Math.abs(along) < Math.abs(across) * 1.3) { t = null; return }
       t.on = true
@@ -1570,8 +1543,8 @@ function updateSheet(force = false) {
   if (!state.sheet || !state.detail) return
   ensureModels()
   const d = state.detail
-  // The rename sheet holds what you are typing: it is not rebuilt when the session changes underneath.
-  const signature = state.sheet === 'rename' ? '"rename"' : JSON.stringify([
+  // The rename and btw sheets hold what you are typing: they are not rebuilt when the session changes underneath.
+  const signature = state.sheet === 'rename' || state.sheet === 'btw' ? JSON.stringify(state.sheet) : JSON.stringify([
     state.sheet, d.model, d.thinking, d.modes, d.costUsd, d.tokens, d.contextWindow,
     d.contextPercent, d.cwd, d.todos, d.subagents, d.jobs, state.models, state.openSub,
   ])
@@ -1592,12 +1565,41 @@ function updateSheet(force = false) {
     animate(elements.sheetPanel, [{ opacity: 0, transform: 'translateY(40%)' }, { opacity: 1, transform: 'none' }], 300)
   }
   const head = h('div', { class: 'palette-head' },
-    h('strong', {}, { info: 'Session info', todos: 'Todo list', agents: 'Subagents', jobs: 'Background jobs', rename: 'Rename session' }[state.sheet] || 'Controls'),
+    h('strong', {}, { info: 'Session info', todos: 'Todo list', agents: 'Subagents', jobs: 'Background jobs', rename: 'Rename session', btw: 'Side question (btw)' }[state.sheet] || 'Controls'),
     h('button', { class: 'close-sheet', onclick: () => setSheet(null), 'aria-label': 'Close' }, 'Close'))
-  const content = { info: infoContent, todos: todosContent, agents: agentsContent, jobs: jobsContent, rename: renameContent }[state.sheet] || commandContent
+  const content = { info: infoContent, todos: todosContent, agents: agentsContent, jobs: jobsContent, rename: renameContent, btw: btwContent }[state.sheet] || commandContent
   elements.sheetBody.replaceChildren(...content(d))
   // The grabber says it can be swiped down; Close stays for one tap.
   elements.sheetPanel.replaceChildren(h('div', { class: 'sheet-grabber', 'aria-hidden': 'true' }), head, elements.sheetBody)
+}
+
+/**
+ * Ask the agent something on the side (OMP's /btw), with its own box: it answers from the conversation so far, even
+ * mid-run, and nothing joins the conversation. Text already in the message box comes along.
+ */
+function btwContent() {
+  const input = h('textarea', { class: 'btw-input', rows: '3', 'aria-label': 'Side question', placeholder: 'e.g. what ticket is this PR for?', enterkeyhint: 'send' })
+  input.value = takeComposerText()
+  const ask = () => {
+    const question = input.value.trim()
+    if (!question) return toast('Type your question first')
+    setSheet(null)
+    sideQuestion(question)
+  }
+  // Desktop (fine pointer): Enter asks, Shift+Enter is a new line; phones use the button.
+  input.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing || !window.matchMedia?.('(pointer: fine)').matches) return
+    e.preventDefault()
+    ask()
+  })
+  // Focused in the same tap (a microtask), so iOS opens the keyboard.
+  queueMicrotask(() => input.focus())
+  return [
+    h('p', { class: 'btw-hint' }, 'The agent answers from the conversation so far, even while it works. Neither the question nor the answer joins the conversation.'),
+    h('div', { class: 'field' }, input),
+    // A tap that keeps the keyboard up (iOS can drop clicks while typing); an empty question leaves you typing.
+    h('div', { class: 'control-row' }, tapButton({ class: 'action selected btw-ask' }, ask, 'Ask')),
+  ]
 }
 
 /** A field with the current name; Save renames the OMP session (its TUI, its Telegram cards, this app). */
@@ -1779,31 +1781,14 @@ function commandContent(d) {
     h('h3', {}, 'Session'),
     h('div', { class: 'control-row' },
       h('button', { class: 'action', onclick: compact }, 'Compact'),
-      h('button', { class: 'action', onclick: () => { const q = takeComposerText(); if (!q) return toast('Type the question in the message box, then tap Side question'); setSheet(null); sideQuestion(q) } }, 'Side question (/btw)'),
+      h('button', { class: 'action', onclick: () => setSheet('btw') }, 'Side question (btw)'),
       h('button', { class: 'action stop', onclick: () => command({ kind: 'abort' }, 'Stopped') }, 'Stop turn'),
       h('button', { class: 'action stop', onclick: async () => { if (await confirmAction('Turn remote off for this session?')) command({ kind: 'remote_off' }, 'Remote off').then(back) } }, 'Remote off')),
   ]
 }
 
-/**
- * A link: a tap opens it (through Telegram), a long press copies it. Telegram's webview shows no copy menu for links.
- */
 function link(text, url) {
-  let pressedAt = 0
-  return h('a', {
-    href: url, target: '_blank', rel: 'noopener noreferrer',
-    ontouchstart: e => { pressedAt = e.timeStamp },
-    ontouchmove: () => { pressedAt = 0 },
-    ontouchend: e => {
-      const held = pressedAt && e.timeStamp - pressedAt >= LONG_PRESS_MS
-      pressedAt = 0
-      if (!held) return
-      e.preventDefault()
-      copyText(url, 'Link copied')
-    },
-    oncontextmenu: e => e.preventDefault(),
-    onclick: e => { if (tg?.openLink) { e.preventDefault(); tg.openLink(url) } },
-  }, text)
+  return h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', onclick: e => { if (tg?.openLink) { e.preventDefault(); tg.openLink(url) } } }, text)
 }
 
 function mdInline(text) {
@@ -1961,9 +1946,7 @@ function md(src) {
       const code = h('pre', { class: 'md-code' }, h('code', {}, body.join('\n')))
       // A finished ```mermaid block (or an unlabelled one that starts like a diagram) is drawn; a block still
       // streaming in stays code until its closing fence arrives.
-      out.push(closed && (lang === 'mermaid' || (!lang && MERMAID_START.test(body.find(l => l.trim()) || '')))
-        ? diagram(body.join('\n'), code)
-        : h('div', { class: 'md-code-wrap' }, code, copyButton(() => body.join('\n'), 'Copy code', 'Code copied')))
+      out.push(closed && (lang === 'mermaid' || (!lang && MERMAID_START.test(body.find(l => l.trim()) || ''))) ? diagram(body.join('\n'), code) : code)
       continue
     }
     const head = line.match(MD_HEAD)

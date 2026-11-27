@@ -522,28 +522,41 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     expect(await phone.page.inputValue('.composer textarea')).toBe('/btw')
   })
 
-  test('copy: a message, a code block, a link (long press); a drag with text selected keeps the selection, not a swipe back', async () => {
-    fx.registry.connect({ sessionId: 's11', title: 'Copying', cwd: '/work/copy', model: 'anthropic/claude-opus', thinking: 'low' })
-    for (let n = 1; n <= 3; n++) fx.registry.applyEvent('s11', { kind: 'assistant_message', text: `Reply ${n}` })
-    fx.registry.applyEvent('s11', { kind: 'assistant_message', text: 'Run this:\n\n```\nmake deploy\n```\n\nDocs: https://example.com/docs' })
+  test('the btw chip opens a side-question box: Ask closes it and the answer card appears; nothing goes to the agent', async () => {
+    fx.registry.connect({ sessionId: 's12', title: 'Btw chip', cwd: '/work/btw2', model: 'anthropic/claude-opus', thinking: 'low' })
+    for (let n = 1; n <= 4; n++) fx.registry.applyEvent('s12', { kind: 'assistant_message', text: `Reply ${n}` })
+    fx.registry.applyEvent('s12', { kind: 'run_start', at: Date.now() })
     await phone.page.reload()
-    await phone.page.evaluate(() => {
-      const w = window as unknown as { __copied: string[] }
-      w.__copied = []
-      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t: string) => { w.__copied.push(t) } } })
-    })
-    await phone.openSession('Copying')
-    const copied = () => phone.page.evaluate(() => (window as unknown as { __copied: string[] }).__copied)
+    await phone.openSession('Btw chip')
+    await phone.tap('nav.chips [data-k="btw"]')
+    await phone.page.waitForSelector('.sheet .btw-input')
+    expect(await phone.page.evaluate(() => document.activeElement?.className)).toBe('btw-input')
+    expect(await phone.page.textContent('.sheet .palette-head strong')).toBe('Side question (btw)')
+    // An empty question is refused and the box stays.
+    await phone.tap('.sheet .btw-ask')
+    expect(await phone.page.textContent('#toast')).toBe('Type your question first')
+    await phone.page.keyboard.type('who reviewed the PR?')
+    await phone.tap('.sheet .btw-ask')
+    await phone.page.waitForSelector('.sheet', { state: 'detached' })
+    await phone.page.waitForSelector('.msg.btw .md strong')
+    expect(await phone.page.textContent('.msg.btw .btw-q')).toBe('who reviewed the PR?')
+    expect(fx.commands).toEqual([['s12', { kind: 'btw', text: 'who reviewed the PR?' }]])
+    expect(await phone.page.locator('.msg.user').count()).toBe(0)
+  })
+
+  test('chat text is selectable despite Telegram iOS\'s injected user-select:none; buttons are not; no copy buttons', async () => {
+    fx.registry.connect({ sessionId: 's11', title: 'Selecting', cwd: '/work/copy', model: 'anthropic/claude-opus', thinking: 'low' })
+    for (let n = 1; n <= 3; n++) fx.registry.applyEvent('s11', { kind: 'assistant_message', text: `Reply ${n}` })
+    fx.registry.applyEvent('s11', { kind: 'assistant_message', text: 'Run **this**:\n\n```\nmake deploy\n```\n\nDocs: https://example.com/docs' })
+    await phone.page.reload()
+    await phone.openSession('Selecting')
+    const select = (sel: string) => phone.page.evaluate(s => getComputedStyle(document.querySelector(s)!).webkitUserSelect, sel)
+    // The fixture injects Telegram's style, as Telegram for iOS does: it reaches the page.
+    expect(await select('nav.chips .chip')).toBe('none')
     const last = '.msg.agent:last-of-type'
-    await phone.tap(`${last} > .copy-btn`)
-    await phone.tap(`${last} .md-code-wrap .copy-btn`)
-    const opened = await phone.page.evaluate(() => { const w = window as unknown as { __opened: string[]; Telegram: { WebApp: { openLink: (u: string) => void } } }; w.__opened = []; w.Telegram.WebApp.openLink = u => { w.__opened.push(u) }; return true })
-    expect(opened).toBe(true)
-    await phone.press(`${last} a`)
-    await phone.page.waitForTimeout(150)
-    expect(await copied()).toEqual(['Run this:\n\n```\nmake deploy\n```\n\nDocs: https://example.com/docs', 'make deploy', 'https://example.com/docs'])
-    expect(await phone.page.evaluate(() => (window as unknown as { __opened: string[] }).__opened)).toEqual([])
-    expect(await phone.page.textContent('#toast')).toBe('✓ Link copied')
+    for (const part of [`${last} .md`, `${last} strong`, `${last} a`, `${last} pre code`, '.msg.agent:first-of-type .md p'])
+      expect([part, await select(part)]).toEqual([part, 'text'])
+    expect(await phone.page.locator('.copy-btn').count()).toBe(0)
 
     // Text selected in a reply: dragging right moves the selection handles; the chat stays open.
     await phone.page.evaluate(() => {
