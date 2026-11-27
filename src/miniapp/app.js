@@ -2423,8 +2423,8 @@ if (appRoot) swipe(appRoot, {
 /**
  * Text selection you can see. iOS draws the selection (highlight and handles) natively in the web view's tint, and
  * Telegram's is white: on this light chat it was invisible, and neither ::selection nor caret-color changes it for
- * plain text. So the app draws its own: a blue highlight over each selected line, and a blue bar with a knob at each
- * end, under where iOS puts its (still draggable, white) handles. Redrawn on every selection change and scroll, and
+ * plain text. So the app draws its own: a blue highlight over each selected line and a blue bar at each end; iOS
+ * keeps its own (draggable, white) knobs. Redrawn on every selection change and scroll, and
  * clipped to the chat (or sheet) the selection is in. Only marks: nothing here takes touches.
  */
 function drawSelection() {
@@ -2461,11 +2461,10 @@ function drawSelection() {
   for (const r of rects) place('sel-mark', r.left, r.top, r.width, r.height)
   const first = rects[0]
   const last = rects[rects.length - 1]
-  // iOS puts the start knob above the first line and the end knob below the last.
+  // A blue bar at each end. No knobs of our own: iOS draws its (draggable, white) knobs itself, and a second circle
+  // next to them was confusing.
   place('sel-bar', first.left - 1, first.top, 2, first.height)
-  place('sel-knob', first.left - 6, first.top - 11, 12, 12)
   place('sel-bar', last.right - 1, last.top, 2, last.height)
-  place('sel-knob', last.right - 6, last.bottom - 1, 12, 12)
   layer.replaceChildren(...marks)
   // While something is selected, follow the text every frame: screens slide in, messages rise, the keyboard
   // resizes the chat, and none of that fires a selection or scroll event.
