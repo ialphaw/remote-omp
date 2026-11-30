@@ -1868,12 +1868,16 @@ function commandContent(d) {
 function link(text, url) {
   let pressed = null
   let buzz = 0
+  // When a long press last ended (copied). iOS still sends a click after it, even with touchend's default
+  // prevented, which opened the link as well: a click this soon after a long press is that same press.
+  let heldUntil = 0
   const release = () => { clearTimeout(buzz); pressed = null }
   return h('a', {
     href: url, target: '_blank', rel: 'noopener noreferrer',
     ontouchstart: e => {
       const t = e.touches[0]
       pressed = e.touches.length === 1 ? { x: t.clientX, y: t.clientY, at: e.timeStamp } : null
+      heldUntil = 0
       clearTimeout(buzz)
       buzz = setTimeout(() => { if (pressed) tg?.HapticFeedback?.impactOccurred('medium') }, LONG_PRESS_MS)
     },
@@ -1886,12 +1890,17 @@ function link(text, url) {
       const held = pressed && e.timeStamp - pressed.at >= LONG_PRESS_MS
       release()
       if (!held) return
-      // Not a tap: no click, so the link does not open.
       e.preventDefault()
+      heldUntil = Date.now() + 1500
       copyText(url, '🔗 Link copied')
     },
     oncontextmenu: e => e.preventDefault(),
-    onclick: e => { if (tg?.openLink) { e.preventDefault(); tg.openLink(url) } },
+    onclick: e => {
+      e.preventDefault()
+      if (Date.now() < heldUntil) { heldUntil = 0; return }
+      if (tg?.openLink) tg.openLink(url)
+      else window.open(url, '_blank', 'noopener')
+    },
   }, text)
 }
 

@@ -625,6 +625,8 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     })
     const seen = () => phone.page.evaluate(() => { const w = window as unknown as { __copied: string[]; __opened: string[] }; return { copied: w.__copied, opened: w.__opened } })
     await phone.press(`${last} a`, 600)
+    // iOS sends a click after the long press too (Chrome does not): it must not open the link.
+    await phone.page.evaluate(s => document.querySelector(s)!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })), `${last} a`)
     await phone.page.waitForTimeout(200)
     expect(await seen()).toEqual({ copied: ['https://example.com/docs'], opened: [] })
     expect(await phone.page.textContent('#toast')).toBe('🔗 Link copied')
