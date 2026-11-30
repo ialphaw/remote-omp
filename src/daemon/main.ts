@@ -111,13 +111,14 @@ async function main() {
   log(`mini app on http://127.0.0.1:${http.port}`)
   const tunnel = watchTunnel({
     metricsPort: config.metricsPort,
+    hostname: config.tunnelHostname,
     onUrl: async url => {
       appUrl = url
       await setMenuButton(api, config.allowedUserId, url)
     },
     log,
   })
-  log(`tunnel command: ${tunnelCommand(config.httpPort, config.metricsPort)}`)
+  log(`tunnel command: ${tunnelCommand(config.httpPort, config.metricsPort, config.tunnelHostname)}`)
   telegramReady.catch(err => {
     console.error(err instanceof Error ? err.message : err)
     process.exit(1)

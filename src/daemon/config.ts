@@ -8,6 +8,8 @@ export interface Config {
   allowedUserId: number
   httpPort: number
   metricsPort: number
+  /** The Mini App's own domain through the named tunnel `remote-omp` (TUNNEL_HOSTNAME); unset: a quick tunnel. */
+  tunnelHostname?: string
   home: string
   summaryModel: string
   summaryEnabled: boolean
@@ -48,6 +50,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     allowedUserId,
     httpPort: Number(get('HTTP_PORT') ?? 4122),
     metricsPort: Number(get('TUNNEL_METRICS_PORT') ?? 4123),
+    tunnelHostname: get('TUNNEL_HOSTNAME') || undefined,
     home,
     summaryModel: get('REMOTE_OMP_SUMMARY_MODEL') ?? 'haiku',
     summaryEnabled: get('REMOTE_OMP_SUMMARY') !== 'off',

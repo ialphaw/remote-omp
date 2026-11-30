@@ -15,12 +15,16 @@ Control live OMP TUI sessions from your phone: Telegram pings you with short car
    OMP_BIN=/opt/homebrew/bin/omp  # if launchd cannot find omp
    ```
 3. `bun install && ./scripts/install-extension.sh && ./scripts/install-daemon.sh`
-4. Mini App tunnel: `./scripts/install-tunnel.sh` runs this as the launchd agent `com.remote-omp.tunnel`
-   (starts at login, restarts when it dies, survives closing the terminal; log `~/.omp/remote/tunnel.log`):
-   ```
-   cloudflared tunnel --no-autoupdate --protocol http2 --metrics 127.0.0.1:4123 --url http://127.0.0.1:4122
-   ```
-   The daemon finds it and points the bot's menu button at it; a restart gives a new address, which is fine.
+4. Mini App tunnel: `./scripts/install-tunnel.sh` runs it as the launchd agent `com.remote-omp.tunnel`
+   (starts at login, restarts when it dies, survives closing the terminal; log `~/.omp/remote/tunnel.log`).
+   - Recommended, your own domain on Cloudflare: a fixed address and four edge connections, so one dropped
+     connection does not take the app down. Once: `cloudflared tunnel login`, `cloudflared tunnel create remote-omp`,
+     `cloudflared tunnel route dns remote-omp omp.example.com`; then in `~/.omp/remote/.env`
+     `TUNNEL_HOSTNAME=omp.example.com` (and `TUNNEL_METRICS_PORT=4124` if another cloudflared uses 4123).
+   - Without `TUNNEL_HOSTNAME`, a quick tunnel (`*.trycloudflare.com`): one connection, no uptime guarantee
+     (Cloudflare "Error 1033" when it drops), a new address on every start.
+
+   The daemon finds the tunnel on its metrics port and points the bot's menu button at it.
 
 ## Use
 

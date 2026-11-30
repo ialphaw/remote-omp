@@ -1,30 +1,44 @@
 import type { BotApi } from './telegram/api'
 
 export interface TunnelProbe {
-  /** Quick-tunnel hostname from cloudflared's metrics server; null when nothing answers on the port. */
+  /** Quick-tunnel hostname from cloudflared's metrics server (empty for a named tunnel); null when nothing answers. */
   hostname: string | null
   /** Live edge connections; 0 after a network change leaves the process up but disconnected. */
   ready: number
 }
 
-export async function probeTunnel(metricsPort: number): Promise<TunnelProbe> {
+/**
+ * Asks cloudflared's metrics server for the tunnel's state. `fixedHostname`: a named tunnel on your own domain, which
+ * keeps its address; only whether it is connected is read.
+ */
+export async function probeTunnel(metricsPort: number, fixedHostname?: string): Promise<TunnelProbe> {
   const get = async (path: string) => {
     const res = await fetch(`http://127.0.0.1:${metricsPort}${path}`, { signal: AbortSignal.timeout(5_000) })
     return (await res.json()) as Record<string, unknown>
   }
   try {
-    const [quick, ready] = await Promise.all([get('/quicktunnel'), get('/ready')])
-    const hostname = typeof quick.hostname === 'string' && quick.hostname ? quick.hostname : null
+    const [quick, ready] = await Promise.all([fixedHostname ? Promise.resolve<Record<string, unknown>>({}) : get('/quicktunnel'), get('/ready')])
+    const hostname = fixedHostname || (typeof quick.hostname === 'string' && quick.hostname ? quick.hostname : null)
     return { hostname, ready: Number(ready.readyConnections ?? 0) }
   } catch {
     return { hostname: null, ready: 0 }
   }
 }
 
-/** HTTP/2 because QUIC hangs behind the Mac's VPN. */
-export function tunnelCommand(httpPort: number, metricsPort: number): string {
-  return `cloudflared tunnel --no-autoupdate --protocol http2 --metrics 127.0.0.1:${metricsPort} --url http://127.0.0.1:${httpPort}`
+/**
+ * The cloudflared command for the Mini App. With `hostname` it is the named tunnel `remote-omp` on your own domain
+ * (a fixed address and four edge connections, so one dropped connection does not take the app down; quick tunnels
+ * have one connection and no uptime guarantee: Error 1033). HTTP/2 because QUIC hangs behind the Mac's VPN.
+ */
+export function tunnelCommand(httpPort: number, metricsPort: number, hostname?: string): string {
+  const base = `cloudflared tunnel --no-autoupdate --protocol http2 --metrics 127.0.0.1:${metricsPort}`
+  return hostname
+    ? `${base} run --url http://127.0.0.1:${httpPort} ${NAMED_TUNNEL}`
+    : `${base} --url http://127.0.0.1:${httpPort}`
 }
+
+/** The named tunnel's name (`cloudflared tunnel create remote-omp`; DNS: `cloudflared tunnel route dns remote-omp <host>`). */
+export const NAMED_TUNNEL = 'remote-omp'
 
 /** Per-chat button applies immediately; the bot-wide default takes about a minute to reach clients. */
 export async function setMenuButton(api: BotApi, chatId: number, url: string): Promise<void> {
@@ -35,9 +49,11 @@ export async function setMenuButton(api: BotApi, chatId: number, url: string): P
 
 export interface TunnelWatchOptions {
   metricsPort: number
+  /** A named tunnel's fixed hostname (TUNNEL_HOSTNAME); unset for a quick tunnel. */
+  hostname?: string
   onUrl: (url: string) => void | Promise<void>
   log?: (m: string) => void
-  probe?: (metricsPort: number) => Promise<TunnelProbe>
+  probe?: (metricsPort: number, fixedHostname?: string) => Promise<TunnelProbe>
   checkEveryMs?: number
   searchEveryMs?: number
   retryMaxMs?: number
@@ -69,7 +85,7 @@ export function watchTunnel(opts: TunnelWatchOptions) {
 
   const tick = async () => {
     if (stopped) return
-    const p = await probe(opts.metricsPort)
+    const p = await probe(opts.metricsPort, opts.hostname)
     const live = p.hostname && p.ready > 0 ? p.hostname : null
     if (live && live !== host) {
       log(`tunnel found: ${urlOf(live)}`)
