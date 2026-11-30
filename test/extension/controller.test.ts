@@ -118,6 +118,16 @@ describe('commands', () => {
     expect(events().filter(e => e.kind === 'queue')).toEqual([{ kind: 'queue', items: [], unsent: ['wait for me'] }])
   })
 
+  test('hello while the agent works reports the run, so the phone does not show the session idle', () => {
+    const { host } = fakeHost({ isIdle: () => false })
+    const c = new RemoteController(host, send, () => 7)
+    c.hello()
+    expect(events().filter(e => e.kind === 'run_start')).toEqual([{ kind: 'run_start', at: 7 }])
+    sent = []
+    new RemoteController(fakeHost().host, send, () => 7).hello()
+    expect(events().filter(e => e.kind === 'run_start')).toEqual([])
+  })
+
   test('btw answers a side question without sending a message: the answer streams, then the final reply', async () => {
     let t = 0
     let finish!: (reply: string) => void

@@ -243,6 +243,12 @@ export class SessionRegistry {
         this.push(rec, { at: now, kind: 'assistant', text: ev.text })
         break
       case 'tool_start':
+        // A tool only runs inside a turn. A session that reconnected mid-run (daemon restart, network drop) sent no
+        // run_start, and would show idle (green) while it works.
+        if (!rec.running) {
+          rec.running = true
+          rec.runStartedAt ??= now
+        }
         rec.currentTool = ev.summary ? `${ev.toolName} ${ev.summary}` : ev.toolName
         this.push(rec, { at: now, kind: 'tool', text: rec.currentTool, toolCallId: ev.toolCallId, detail: ev.detail })
         break

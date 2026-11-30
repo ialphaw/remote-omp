@@ -89,6 +89,7 @@ describe('hello', () => {
       history: () => ENTRIES,
       sessionCost: () => 1.25,
       jobs: () => [],
+      isIdle: () => true,
     } as unknown as Host
     new RemoteController(host, m => { sent.push(m) }).hello('remote_on')
     expect(sent.map(m => m.type === 'event' ? m.event.kind : m.type)).toEqual(['hello', 'state', 'history', 'usage'])

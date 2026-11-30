@@ -279,6 +279,11 @@ export class RemoteController {
     this.syncJobs()
     // Same for the queue: messages typed while it was disconnected still wait.
     if (this.queued.length) this.event({ kind: 'queue', items: [...this.queued] })
+    // Connected mid-run (the daemon restarted, or remote turned on while the agent works): it is working now.
+    if (!this.host.isIdle()) {
+      this.runStartedAt ??= this.now()
+      this.event({ kind: 'run_start', at: this.runStartedAt })
+    }
   }
 
   /**

@@ -4,6 +4,15 @@ import { SessionRegistry, statusOf } from '../../src/daemon/registry'
 const info = { sessionId: 's1', title: 'jange', cwd: '/p/jange', model: 'a/opus', thinking: 'high' }
 
 describe('SessionRegistry', () => {
+  test('a session that reconnected mid-run (no run_start) shows working once a tool runs, idle again when the turn ends', () => {
+    const r = new SessionRegistry(() => 5)
+    const rec = r.connect(info)
+    r.applyEvent('s1', { kind: 'tool_start', toolCallId: 't', toolName: 'bash', summary: 'ls', detail: '' })
+    expect([statusOf(rec), rec.runStartedAt]).toEqual(['working', 5])
+    r.applyEvent('s1', { kind: 'turn_done', summary: '', fullText: '', costUsd: 0, durationMs: 0 })
+    expect(statusOf(rec)).toBe('idle')
+  })
+
   test('connect creates an idle record; reconnect keeps timeline but clears pending', () => {
     const r = new SessionRegistry(() => 1)
     const rec = r.connect(info)
