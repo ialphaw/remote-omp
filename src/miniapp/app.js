@@ -1184,7 +1184,7 @@ function toolBody(i, id) {
     body.detail ? h('pre', { class: 'tool-call' }, body.detail) : null,
     body.output ? h('pre', { class: `tool-out${body.isError ? ' error' : ''}` }, body.output)
       : images.length ? null : h('div', { class: 'tool-empty' }, state.detail?.status === 'working' ? 'Running…' : 'No output'),
-    ...images.map(img => h('img', { class: 'tool-img', src: `data:${img.mimeType};base64,${img.data}`, alt: 'Image returned by the tool', loading: 'lazy' })),
+    ...images.map(img => h('img', { class: 'tool-img', src: `data:${img.mimeType};base64,${img.data}`, alt: 'Image returned by the tool', loading: 'lazy', onclick: e => openImage(e.currentTarget.src, 'Image returned by the tool') })),
   ]
 }
 
@@ -1938,7 +1938,8 @@ const imageCache = new Map()
  */
 function mdImage(src, alt) {
   const img = h('img', { class: 'md-img', alt: alt || 'Image', loading: 'lazy' })
-  const wrap = h('span', { class: 'md-img-link' }, img)
+  // Tap: full screen, to zoom in (only once it has loaded).
+  const wrap = h('span', { class: 'md-img-link', onclick: () => { if (img.src) openImage(img.src, alt) } }, img)
   if (/^(https?:|data:image\/)/i.test(src)) {
     img.src = src
     return wrap
@@ -2503,7 +2504,162 @@ function usageLimit(l, now, quiet) {
     pace.text ? h('p', { class: 'u-pace' }, pace.text) : null)
 }
 
-if (tg?.BackButton) tg.BackButton.onClick(back)
+if (tg?.BackButton) tg.BackButton.onClick(() => (viewer ? closeImage() : back()))
+
+/**
+ * A picture full screen, to look at closely: pinch to zoom (up to 8×) around your fingers, drag to move around the
+ * zoomed picture, double-tap to zoom in there (or back out). At normal size, drag it down to close; ✕ and
+ * Telegram's back button close it too. Desktop: wheel zooms, Esc closes. Long press keeps iOS's own image menu
+ * (save, share). The picture is never resized in the page: one CSS transform (GPU only).
+ */
+let viewer = null
+function openImage(src, alt) {
+  if (viewer || !src) return
+  const img = h('img', { class: 'viewer-img', src, alt: alt || 'Image', draggable: 'false' })
+  const close = h('button', { class: 'viewer-close', type: 'button', 'aria-label': 'Close' })
+  const root = h('div', { class: 'viewer', role: 'dialog', 'aria-label': alt || 'Image' }, img, close)
+  let s = 1
+  let tx = 0
+  let ty = 0
+  const MAX = 8
+  const W = () => root.clientWidth
+  const H = () => root.clientHeight
+  // The picture's size at 1× (fitted into the screen).
+  const fitted = () => {
+    const nw = img.naturalWidth || W()
+    const nh = img.naturalHeight || H()
+    const k = Math.min(W() / nw, H() / nh, 1)
+    return { w: nw * k, h: nh * k }
+  }
+  const clamp = () => {
+    const f = fitted()
+    const mx = Math.max(0, (f.w * s - W()) / 2)
+    const my = Math.max(0, (f.h * s - H()) / 2)
+    tx = Math.min(mx, Math.max(-mx, tx))
+    ty = Math.min(my, Math.max(-my, ty))
+  }
+  const paint = (animate = false) => {
+    img.style.transition = animate ? 'transform .22s cubic-bezier(.2,.8,.2,1)' : 'none'
+    img.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`
+  }
+  // Zoom to `next` keeping the picture point under (fx, fy) where it is.
+  const zoomAt = (next, fx, fy) => {
+    next = Math.min(MAX, Math.max(1, next))
+    const cx = fx - W() / 2
+    const cy = fy - H() / 2
+    tx = cx - (next / s) * (cx - tx)
+    ty = cy - (next / s) * (cy - ty)
+    s = next
+    if (s === 1) { tx = 0; ty = 0 }
+    clamp()
+  }
+  let touch = null
+  let lastTap = 0
+  const pts = e => Array.from(e.touches, t => ({ x: t.clientX, y: t.clientY }))
+  root.addEventListener('touchstart', e => {
+    if (e.target === close) return
+    e.preventDefault()
+    const p = pts(e)
+    if (p.length >= 2) {
+      const [a, b] = p
+      touch = { pinch: true, d: Math.hypot(b.x - a.x, b.y - a.y), s, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, tx, ty }
+    } else {
+      touch = { pinch: false, x: p[0].x, y: p[0].y, tx, ty, moved: false, at: e.timeStamp }
+    }
+  }, { passive: false })
+  root.addEventListener('touchmove', e => {
+    if (!touch) return
+    e.preventDefault()
+    const p = pts(e)
+    if (touch.pinch && p.length >= 2) {
+      const [a, b] = p
+      const mx = (a.x + b.x) / 2
+      const my = (a.y + b.y) / 2
+      // From the pinch's start: scale about its first midpoint, then follow the midpoint as the fingers move.
+      s = touch.s
+      tx = touch.tx
+      ty = touch.ty
+      zoomAt(touch.s * (Math.hypot(b.x - a.x, b.y - a.y) / touch.d), touch.mx, touch.my)
+      tx += mx - touch.mx
+      ty += my - touch.my
+      clamp()
+      return paint()
+    }
+    if (touch.pinch) return
+    const dx = p[0].x - touch.x
+    const dy = p[0].y - touch.y
+    if (Math.hypot(dx, dy) > 8) touch.moved = true
+    if (s > 1) {
+      tx = touch.tx + dx
+      ty = touch.ty + dy
+      clamp()
+      return paint()
+    }
+    // Normal size: the picture follows a downward drag, and the dark fades.
+    const down = Math.max(0, dy)
+    img.style.transition = 'none'
+    img.style.transform = `translate(0, ${down}px) scale(${1 - Math.min(down / H(), 0.3)})`
+    root.style.backgroundColor = `rgb(0 0 0 / ${Math.max(0.3, 0.94 - down / H())})`
+  }, { passive: false })
+  const end = e => {
+    if (!touch) return
+    const t = touch
+    // A finger left a pinch: carry on with the other one as a drag from here.
+    if (t.pinch && e.touches.length === 1) {
+      touch = { pinch: false, x: e.touches[0].clientX, y: e.touches[0].clientY, tx, ty, moved: true, at: e.timeStamp }
+      return
+    }
+    touch = null
+    if (t.pinch) {
+      if (s < 1.05) { s = 1; tx = 0; ty = 0 }
+      return paint(true)
+    }
+    const lift = e.changedTouches[0]
+    if (s === 1 && t.moved) {
+      if (lift.clientY - t.y > 110) return closeImage()
+      root.style.backgroundColor = ''
+      return paint(true)
+    }
+    if (t.moved) return
+    // A tap: two in a row zoom in there (2.5×), or back out.
+    if (e.timeStamp - lastTap < 300) {
+      lastTap = 0
+      if (s > 1) { s = 1; tx = 0; ty = 0 } else zoomAt(2.5, lift.clientX, lift.clientY)
+      return paint(true)
+    }
+    lastTap = e.timeStamp
+  }
+  root.addEventListener('touchend', end)
+  root.addEventListener('touchcancel', end)
+  root.addEventListener('wheel', e => {
+    e.preventDefault()
+    zoomAt(s * Math.exp(-e.deltaY / 300), e.clientX, e.clientY)
+    paint()
+  }, { passive: false })
+  root.addEventListener('dblclick', e => {
+    if (s > 1) { s = 1; tx = 0; ty = 0 } else zoomAt(2.5, e.clientX, e.clientY)
+    paint(true)
+  })
+  close.addEventListener('click', () => closeImage())
+  const onKey = e => { if (e.key === 'Escape') closeImage() }
+  document.addEventListener('keydown', onKey)
+  document.body.append(root)
+  animate(root, FADE_IN, 180)
+  hapticTap()
+  if (tg?.BackButton) tg.BackButton.show()
+  viewer = { root, onKey }
+}
+
+function closeImage() {
+  if (!viewer) return
+  const { root, onKey } = viewer
+  viewer = null
+  document.removeEventListener('keydown', onKey)
+  root.style.pointerEvents = 'none'
+  const out = animate(root, [{ opacity: 1 }, { opacity: 0 }], 160, EASE_IN, 'forwards')
+  out ? out.finished.then(() => root.remove(), () => root.remove()) : root.remove()
+  if (tg?.BackButton && state.view === 'list') tg.BackButton.hide()
+}
 
 /**
  * In a session, swipe right (finger moving to the right, as iOS's back gesture) to go back to the session list. The

@@ -677,4 +677,42 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     await phone.page.evaluate(() => getSelection()!.removeAllRanges())
     await phone.page.waitForFunction(() => document.querySelectorAll('.sel-layer > *').length === 0)
   })
+
+  test('tapping a picture opens it full screen: pinch zooms, double-tap zooms in and out, a drag down closes', async () => {
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"><rect width="300" height="200" fill="#3b82c4"/></svg>').toString('base64')
+    fx.registry.connect({ sessionId: 's13', title: 'Viewer', cwd: '/work/viewer', model: 'anthropic/claude-opus', thinking: 'low' })
+    for (let n = 1; n <= 4; n++) fx.registry.applyEvent('s13', { kind: 'assistant_message', text: `Reply ${n}` })
+    fx.registry.applyEvent('s13', { kind: 'assistant_message', text: `The chart:\n\n![Redis KEYS watch](data:image/svg+xml;base64,${svg})` })
+    await phone.page.reload()
+    await phone.openSession('Viewer')
+    await phone.tap('.md-img')
+    await phone.page.waitForSelector('.viewer .viewer-img')
+    const scale = () => phone.page.evaluate(() => new DOMMatrix(getComputedStyle(document.querySelector('.viewer-img')!).transform).a)
+    const cdp = await phone.context.newCDPSession(phone.page)
+    const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', points: { x: number; y: number }[]) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points })
+    // Pinch out from 80px apart to 240px apart: 3×.
+    await touch('touchStart', [{ x: 155, y: 422 }, { x: 235, y: 422 }])
+    for (let i = 1; i <= 8; i++) await touch('touchMove', [{ x: 155 - 10 * i, y: 422 }, { x: 235 + 10 * i, y: 422 }])
+    await touch('touchEnd', [])
+    expect(Math.round((await scale()) * 10) / 10).toBe(3)
+    // Double-tap: back to normal size; again: 2.5×.
+    const tapAt = async (x: number, y: number) => { await touch('touchStart', [{ x, y }]); await touch('touchEnd', []) }
+    const doubleTap = async () => { await tapAt(195, 422); await Bun.sleep(80); await tapAt(195, 422); await Bun.sleep(300) }
+    await doubleTap()
+    expect(await scale()).toBe(1)
+    await doubleTap()
+    expect(await scale()).toBe(2.5)
+    await doubleTap()
+    // At normal size a drag down closes it.
+    await touch('touchStart', [{ x: 195, y: 300 }])
+    for (let i = 1; i <= 8; i++) await touch('touchMove', [{ x: 195, y: 300 + 25 * i }])
+    await touch('touchEnd', [])
+    await cdp.detach()
+    await phone.page.waitForSelector('.viewer', { state: 'detached' })
+    // ✕ closes it too.
+    await phone.tap('.md-img')
+    await phone.page.waitForSelector('.viewer .viewer-close')
+    await phone.tap('.viewer-close')
+    await phone.page.waitForSelector('.viewer', { state: 'detached' })
+  })
 })
