@@ -393,7 +393,8 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
 
   test('the list shows the Mac like TG Pro: CPU and GPU temperature (hot in red), load, power, memory, battery', async () => {
     await phone.page.waitForSelector('.mac-strip .mac-item')
-    expect(await phone.page.locator('.mac-strip .mac-item').allTextContents()).toEqual(['96°', '64°', '22%', '6.7 W', '79%', '80%'])
+    // Each reading says what it is: an icon alone was read as something else (memory as disk).
+    expect(await phone.page.locator('.mac-strip .mac-item').allTextContents()).toEqual(['96°CPU temp', '64°GPU temp', '22%CPU load', '6.7 WPower', '79%RAM used', '80%Plugged in'])
     expect(await phone.page.$$eval('.mac-strip .mac-icon', els => els.map(e => e.className.replace('mac-icon i-', '')))).toEqual(['cpu', 'gpu', 'load', 'power', 'memory', 'charging'])
     expect(await phone.page.getAttribute('.mac-strip .mac-item:first-child', 'aria-label')).toBe('CPU temperature 96°')
     expect(await phone.page.getAttribute('.mac-strip .mac-item:first-child', 'class')).toContain('t-red')
