@@ -412,17 +412,19 @@ function patchMacStrip() {
     slot.replaceChildren(...(state.macError ? [h('div', { class: 'mac-strip empty' }, `Mac readings: ${state.macError}`)] : []))
     return
   }
-  const tile = (label, value, tone = 'quiet') => h('span', { class: `mac-item t-${tone}` }, h('span', { class: 'mac-label' }, label), h('span', { class: 'mac-value' }, value))
+  // A small line icon per reading, in the strip's own colours (its name stays for VoiceOver and a long press).
+  const tile = (icon, name, value, tone = 'quiet') => h('span', { class: `mac-item t-${tone}`, title: name, 'aria-label': `${name} ${value}` },
+    h('span', { class: `mac-icon i-${icon}`, 'aria-hidden': 'true' }), h('span', { class: 'mac-value', 'aria-hidden': 'true' }, value))
   const deg = c => c == null ? '–' : `${Math.round(c)}°`
   const per = p => p == null ? '–' : `${Math.round(p)}%`
   const battery = m.battery == null ? null
-    : tile(m.charging ? 'Charging' : m.plugged ? 'Plugged in' : 'Battery', per(m.battery), !m.plugged && m.battery <= 15 ? 'red' : !m.plugged && m.battery <= 30 ? 'amber' : 'quiet')
+    : tile(m.plugged ? 'charging' : 'battery', m.charging ? 'Charging' : m.plugged ? 'Plugged in' : 'Battery', per(m.battery), !m.plugged && m.battery <= 15 ? 'red' : !m.plugged && m.battery <= 30 ? 'amber' : 'quiet')
   slot.replaceChildren(h('div', { class: 'mac-strip', 'aria-label': 'Mac' },
-    tile('CPU', deg(m.cpuTemp), tempTone(m.cpuTemp)),
-    tile('GPU', deg(m.gpuTemp), tempTone(m.gpuTemp)),
-    tile('Load', per(m.cpuPct)),
-    tile('Power', m.watts == null ? '–' : `${m.watts < 10 ? m.watts.toFixed(1) : Math.round(m.watts)} W`),
-    tile('Memory', per(m.memPct), m.memPct >= 90 ? 'amber' : 'quiet'),
+    tile('cpu', 'CPU temperature', deg(m.cpuTemp), tempTone(m.cpuTemp)),
+    tile('gpu', 'GPU temperature', deg(m.gpuTemp), tempTone(m.gpuTemp)),
+    tile('load', 'CPU load', per(m.cpuPct)),
+    tile('power', 'Power', m.watts == null ? '–' : `${m.watts < 10 ? m.watts.toFixed(1) : Math.round(m.watts)} W`),
+    tile('memory', 'Memory', per(m.memPct), m.memPct >= 90 ? 'amber' : 'quiet'),
     battery))
 }
 
