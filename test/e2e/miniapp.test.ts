@@ -610,9 +610,27 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     // The fixture injects Telegram's style, as Telegram for iOS does: it reaches the page.
     expect(await select('nav.chips .chip')).toBe('none')
     const last = '.msg.agent:last-of-type'
-    for (const part of [`${last} .md`, `${last} strong`, `${last} a`, `${last} pre code`, '.msg.agent:first-of-type .md p'])
+    for (const part of [`${last} .md`, `${last} strong`, `${last} pre code`, '.msg.agent:first-of-type .md p'])
       expect([part, await select(part)]).toEqual([part, 'text'])
     expect(await phone.page.locator('.copy-btn').count()).toBe(0)
+
+    // A link: selecting it gave only its text, so holding it copies the address; a tap still opens it.
+    expect(await select(`${last} a`)).toBe('none')
+    await phone.page.evaluate(() => {
+      const w = window as unknown as { __copied: string[]; __opened: string[]; Telegram: { WebApp: { openLink: (u: string) => void } } }
+      w.__copied = []
+      w.__opened = []
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t: string) => { w.__copied.push(t) } } })
+      w.Telegram.WebApp.openLink = u => { w.__opened.push(u) }
+    })
+    const seen = () => phone.page.evaluate(() => { const w = window as unknown as { __copied: string[]; __opened: string[] }; return { copied: w.__copied, opened: w.__opened } })
+    await phone.press(`${last} a`, 600)
+    await phone.page.waitForTimeout(200)
+    expect(await seen()).toEqual({ copied: ['https://example.com/docs'], opened: [] })
+    expect(await phone.page.textContent('#toast')).toBe('🔗 Link copied')
+    await phone.tap(`${last} a`)
+    await phone.page.waitForTimeout(200)
+    expect(await seen()).toEqual({ copied: ['https://example.com/docs'], opened: ['https://example.com/docs'] })
 
     // Text selected in a reply: dragging right moves the selection handles; the chat stays open.
     await phone.page.evaluate(() => {

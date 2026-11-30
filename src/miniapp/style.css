@@ -232,6 +232,13 @@ button { cursor: pointer; }
   user-select: text !important;
   -webkit-touch-callout: default !important;
 }
+/* Links: a long press copies the address (app.js link()), so no text selection or native callout races it. */
+:is(.msg, .request, .sheet-body) a[href] {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-touch-callout: none !important;
+}
+.copy-buffer { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; font-size: 16px; }
 /* Desktop browsers; iOS ignores it for plain text (app.js drawSelection() paints the selection there). */
 ::selection { background: rgb(59 130 196 / .3); }
 /* The app's own selection marks (iOS draws its native ones in Telegram's white tint, invisible here). */

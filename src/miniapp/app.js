@@ -210,6 +210,28 @@ function hasSelection() {
   return Boolean(s && !s.isCollapsed && String(s).trim())
 }
 
+/**
+ * Copies text to the clipboard. Telegram's iOS web view can refuse the Clipboard API, so a hidden read-only textarea
+ * (no keyboard) with execCommand('copy') is the fallback. Must run inside the tap (touchend) that asked for it.
+ */
+async function copyText(text, done) {
+  let ok = false
+  try {
+    await navigator.clipboard.writeText(text)
+    ok = true
+  } catch {
+    const area = h('textarea', { class: 'copy-buffer', readonly: '', 'aria-hidden': 'true', tabindex: '-1' })
+    area.value = text
+    document.body.append(area)
+    area.select()
+    area.setSelectionRange?.(0, text.length)
+    try { ok = document.execCommand('copy') } catch { ok = false }
+    area.remove()
+  }
+  toast(ok ? done : '✗ Could not copy')
+  if (ok) tg?.HapticFeedback?.notificationOccurred('success')
+}
+
 /** `okText` null: no toast on success (the result is already visible, e.g. a sent prompt). */
 async function command(cmd, okText) {
   try {
@@ -1838,8 +1860,39 @@ function commandContent(d) {
   ]
 }
 
+/**
+ * A link: a tap opens it (through Telegram), a long press copies its address. Selecting a link only selected its
+ * text ("atlas-api#1081", not the URL), and Telegram's web view shows no link menu, so links are not
+ * selectable (style.css) and holding one copies the URL instead. A buzz says when you have held long enough.
+ */
 function link(text, url) {
-  return h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', onclick: e => { if (tg?.openLink) { e.preventDefault(); tg.openLink(url) } } }, text)
+  let pressed = null
+  let buzz = 0
+  const release = () => { clearTimeout(buzz); pressed = null }
+  return h('a', {
+    href: url, target: '_blank', rel: 'noopener noreferrer',
+    ontouchstart: e => {
+      const t = e.touches[0]
+      pressed = e.touches.length === 1 ? { x: t.clientX, y: t.clientY, at: e.timeStamp } : null
+      clearTimeout(buzz)
+      buzz = setTimeout(() => { if (pressed) tg?.HapticFeedback?.impactOccurred('medium') }, LONG_PRESS_MS)
+    },
+    ontouchmove: e => {
+      const t = e.touches[0]
+      if (pressed && Math.hypot(t.clientX - pressed.x, t.clientY - pressed.y) > 10) release()
+    },
+    ontouchcancel: release,
+    ontouchend: e => {
+      const held = pressed && e.timeStamp - pressed.at >= LONG_PRESS_MS
+      release()
+      if (!held) return
+      // Not a tap: no click, so the link does not open.
+      e.preventDefault()
+      copyText(url, '🔗 Link copied')
+    },
+    oncontextmenu: e => e.preventDefault(),
+    onclick: e => { if (tg?.openLink) { e.preventDefault(); tg.openLink(url) } },
+  }, text)
 }
 
 function mdInline(text) {
