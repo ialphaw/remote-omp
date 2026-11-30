@@ -949,6 +949,20 @@ html.typing .top, html.typing .composer { background: rgb(255 255 255 / .94); }
 }
 
 /* Home: one glass row above the sessions. */
+/* The Mac at a glance (temperatures, load, power, memory, battery): six even tiles, three to a row on a phone. */
+.mac-slot:empty { display: none; }
+.mac-slot { margin-bottom: 10px; }
+.mac-strip {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 8px 14px; padding: 9px 12px;
+  border: 1px solid rgb(255 255 255 / .85); border-radius: 16px; background: rgb(255 255 255 / .55);
+  box-shadow: 0 4px 16px rgb(40 80 130 / .08);
+}
+.mac-strip.empty { display: block; color: var(--muted); font-size: 12.5px; }
+.mac-item { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; min-width: 0; font-size: 13px; }
+.mac-label { overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.mac-value { flex: none; font-weight: 650; font-variant-numeric: tabular-nums; }
+.mac-item.t-amber .mac-value { color: #b7791f; }
+.mac-item.t-red .mac-value { color: var(--red); }
 .usage-slot:empty { display: none; }
 .usage-slot { margin-bottom: 10px; }
 .usage-strip {

@@ -21,6 +21,7 @@ const state = {
   homeCards: new Map(), chatNodes: new Map(), chatSignatures: new Map(), chatOrder: [],
   requestSignature: null, sheetSignature: null,
   usage: null, usageError: null, usageAt: 0, usageLoading: false, usageAnimated: false, usageSwitching: null,
+  mac: null, macError: null, macAt: 0, macLoading: false,
 }
 const elements = {}
 
@@ -352,6 +353,7 @@ function buildList() {
     h('span', { class: 'meta' }))
   const scroller = h('main', { class: 'scroller home-scroller' },
     h('div', { class: 'error-slot' }),
+    h('div', { class: 'mac-slot' }),
     h('div', { class: 'usage-slot' }),
     h('div', { class: 'session-list' }))
   app.replaceChildren(header, scroller)
@@ -361,14 +363,67 @@ function buildList() {
   elements.meta = header.children[1]
   elements.scroller = scroller
   elements.error = scroller.children[0]
-  elements.usageSlot = scroller.children[1]
-  elements.list = scroller.children[2]
+  elements.macSlot = scroller.children[1]
+  elements.usageSlot = scroller.children[2]
+  elements.list = scroller.children[3]
   elements.usageSignature = null
+  elements.macSignature = null
   elements.homeError = ''
   elements.homeEmpty = null
   state.homeCards = new Map()
   patchHome()
+  patchMacStrip()
   patchUsageStrip()
+}
+
+/** The Mac's readings refresh this often while the session list is open (they come from a 0.5 s sensor sample). */
+const MAC_EVERY_MS = 10_000
+
+async function loadMac() {
+  if (state.macLoading) return
+  state.macLoading = true
+  try {
+    state.mac = await api('/api/mac', null, 20_000)
+    state.macError = null
+  } catch (e) {
+    state.macError = e.message
+  } finally {
+    state.macAt = Date.now()
+    state.macLoading = false
+  }
+  if (elements.view === 'list') patchMacStrip()
+}
+
+/** Hot is relative to Apple Silicon under load: quiet below 80 °C, warm to 95 °C, hot above (it throttles near 100). */
+const tempTone = c => c == null ? 'quiet' : c >= 95 ? 'red' : c >= 80 ? 'amber' : 'quiet'
+
+/**
+ * The Mac at a glance, like TG Pro in Control Center: CPU and GPU temperature, load, power draw, memory and
+ * battery, from macmon on the Mac.
+ */
+function patchMacStrip() {
+  const slot = elements.macSlot
+  if (!slot) return
+  const m = state.mac
+  const signature = JSON.stringify([m && [m.cpuTemp, m.gpuTemp, m.cpuPct, m.watts, m.memPct, m.battery, m.plugged, m.charging].map(v => typeof v === 'number' ? Math.round(v) : v), state.macError])
+  if (signature === elements.macSignature) return
+  elements.macSignature = signature
+  if (!m) {
+    slot.replaceChildren(...(state.macError ? [h('div', { class: 'mac-strip empty' }, `Mac readings: ${state.macError}`)] : []))
+    return
+  }
+  const tile = (label, value, tone = 'quiet') => h('span', { class: `mac-item t-${tone}` }, h('span', { class: 'mac-label' }, label), h('span', { class: 'mac-value' }, value))
+  const deg = c => c == null ? '–' : `${Math.round(c)}°`
+  const per = p => p == null ? '–' : `${Math.round(p)}%`
+  const battery = m.battery == null ? null
+    : tile(m.charging ? 'Charging' : m.plugged ? 'Plugged in' : 'Battery', per(m.battery), !m.plugged && m.battery <= 15 ? 'red' : !m.plugged && m.battery <= 30 ? 'amber' : 'quiet')
+  slot.replaceChildren(h('div', { class: 'mac-strip', 'aria-label': 'Mac' },
+    tile('CPU', deg(m.cpuTemp), tempTone(m.cpuTemp)),
+    tile('GPU', deg(m.gpuTemp), tempTone(m.gpuTemp)),
+    tile('Load', per(m.cpuPct)),
+    tile('Power', m.watts == null ? '–' : `${m.watts < 10 ? m.watts.toFixed(1) : Math.round(m.watts)} W`),
+    tile('Memory', per(m.memPct), m.memPct >= 90 ? 'amber' : 'quiet'),
+    battery))
 }
 
 function patchHome() {
@@ -2139,6 +2194,7 @@ function initialTarget(r) {
 async function refresh() {
   // Usage numbers change slowly and each read asks every provider: once a minute, on the list and the Usage screen.
   if (state.view !== 'session' && Date.now() - state.usageAt > USAGE_EVERY_MS) loadUsage(false)
+  if (state.view === 'list' && Date.now() - state.macAt > MAC_EVERY_MS) loadMac()
   if (state.view === 'usage') return
   try {
     if (state.view === 'list') {

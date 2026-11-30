@@ -6,6 +6,7 @@ import { statusOf, type SessionRecord, type SessionRegistry } from '../registry'
 import { needsYouText, redact } from '../telegram/format'
 import type { Transcriber } from '../stt'
 import { AttachmentError, saveAttachments } from '../uploads'
+import type { MacStatsSource } from '../macstats'
 import type { AccountSwitch, UsageSource } from '../usage'
 import { validateInitData } from './initData'
 
@@ -27,6 +28,8 @@ export interface ApiDeps {
   usage?: UsageSource
   /** Turns a Claude/Codex/… account on or off in OMP, from the Usage screen. */
   accounts?: AccountSwitch
+  /** Temperatures, load, power, memory and battery of the Mac, for the home screen. */
+  mac?: MacStatsSource
 }
 
 const STATIC: Record<string, { file: string; type: string }> = {
@@ -149,6 +152,15 @@ export function createHandler(deps: ApiDeps): (req: Request) => Promise<Response
 
     if (req.method === 'GET' && path === '/api/sessions') {
       return json({ target: deps.menuTarget(), sessions: deps.registry.list().map(summary) })
+    }
+    // The Mac's temperatures and load (macmon). 422 on failure (the reason survives the tunnel).
+    if (req.method === 'GET' && path === '/api/mac') {
+      if (!deps.mac) return json({ error: 'Mac readings are off' }, 501)
+      try {
+        return json(await deps.mac.read())
+      } catch (err) {
+        return json({ error: err instanceof Error ? err.message : String(err) }, 422)
+      }
     }
     // The Usage screen: how much of each subscription's 5-hour and weekly limits is spent. 422 (not 5xx) on failure,
     // so the reason survives the Cloudflare tunnel.

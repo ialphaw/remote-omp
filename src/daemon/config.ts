@@ -10,6 +10,8 @@ export interface Config {
   metricsPort: number
   /** The Mini App's own domain through the named tunnel `remote-omp` (TUNNEL_HOSTNAME); unset: a quick tunnel. */
   tunnelHostname?: string
+  /** macmon, for the Mac's temperatures on the home screen (brew install macmon). */
+  macmonBin: string
   home: string
   summaryModel: string
   summaryEnabled: boolean
@@ -55,6 +57,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     summaryModel: get('REMOTE_OMP_SUMMARY_MODEL') ?? 'haiku',
     summaryEnabled: get('REMOTE_OMP_SUMMARY') !== 'off',
     ompBin: get('OMP_BIN') ?? Bun.which('omp', { PATH: searchPath }) ?? 'omp',
+    macmonBin: get('MACMON_BIN') ?? Bun.which('macmon', { PATH: searchPath }) ?? 'macmon',
     sttEnabled: get('REMOTE_OMP_STT') !== 'off',
     ompAgentDb: get('OMP_AGENT_DB') ?? join(home, '.omp', 'agent', 'agent.db'),
   }

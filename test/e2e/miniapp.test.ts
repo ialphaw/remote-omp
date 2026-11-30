@@ -391,6 +391,13 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     expect(await phone.page.textContent('.session-name .title')).toBe('Docs Site')
   })
 
+  test('the list shows the Mac like TG Pro: CPU and GPU temperature (hot in red), load, power, memory, battery', async () => {
+    await phone.page.waitForSelector('.mac-strip .mac-item')
+    expect(await phone.page.locator('.mac-strip .mac-item').allTextContents()).toEqual(['CPU96°', 'GPU64°', 'Load22%', 'Power6.7 W', 'Memory79%', 'Plugged in80%'])
+    expect(await phone.page.getAttribute('.mac-strip .mac-item:first-child', 'class')).toContain('t-red')
+    expect(await phone.page.getAttribute('.mac-strip .mac-item:nth-child(2)', 'class')).toContain('t-quiet')
+  })
+
   test('the usage row on the list opens the Usage screen: each account, its limits, pace and reset; refresh asks again', async () => {
     await phone.page.waitForSelector('.usage-strip .us-item')
     expect(await phone.page.locator('.usage-strip .us-item').allTextContents()).toEqual(['Claude82%', 'Codex20%'])

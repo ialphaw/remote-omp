@@ -76,6 +76,8 @@ export function startFixture() {
     transcriber,
     uploadDir,
     usage,
+    // The Mac's readings: hot enough to colour the CPU tile.
+    mac: { read: async () => ({ cpuTemp: 96.4, gpuTemp: 63.9, cpuPct: 21.7, gpuPct: 33, watts: 6.74, memPct: 79.2, swapBytes: 9.5e9, battery: 80, plugged: true, charging: false, at: Date.now() }) },
     accounts: {
       setEnabled(id, enabled) {
         switches.push([id, enabled])

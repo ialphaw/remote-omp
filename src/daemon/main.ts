@@ -6,6 +6,7 @@ import { Hub } from './hub'
 import { SessionRegistry } from './registry'
 import { startSocketServer } from './socketServer'
 import { CodexTranscriber, ompTokenSource } from './stt'
+import { macStats } from './macstats'
 import { ompAccounts, ompUsage } from './usage'
 import { Summarizer } from './summarize'
 import { BotApi, TelegramError } from './telegram/api'
@@ -106,6 +107,7 @@ async function main() {
       uploadDir: join(remoteDir(), 'uploads'),
       usage: ompUsage(config.ompBin),
       accounts: ompAccounts(config.ompAgentDb),
+      mac: macStats(config.macmonBin),
     }),
   })
   log(`mini app on http://127.0.0.1:${http.port}`)
