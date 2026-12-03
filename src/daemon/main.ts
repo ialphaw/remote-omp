@@ -119,6 +119,12 @@ async function main() {
       await setMenuButton(api, config.allowedUserId, url)
     },
     log,
+    // cloudflared runs as the launchd agent install-tunnel.sh installs; kickstart -k restarts it in place.
+    onStuck: async () => {
+      const proc = Bun.spawn(['launchctl', 'kickstart', '-k', `gui/${process.getuid?.() ?? 501}/com.remote-omp.tunnel`], { stdout: 'ignore', stderr: 'pipe' })
+      const err = await new Response(proc.stderr).text()
+      if ((await proc.exited) !== 0) throw new Error(err.trim() || `launchctl exited ${proc.exitCode}`)
+    },
   })
   log(`tunnel command: ${tunnelCommand(config.httpPort, config.metricsPort, config.tunnelHostname)}`)
   telegramReady.catch(err => {

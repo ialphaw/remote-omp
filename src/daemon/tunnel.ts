@@ -57,6 +57,14 @@ export interface TunnelWatchOptions {
   checkEveryMs?: number
   searchEveryMs?: number
   retryMaxMs?: number
+  /**
+   * Restarts cloudflared. Called when it has been running but without a single edge connection for `stuckAfterMs`:
+   * after a long network drop it stops retrying ("no free edge addresses left") and stays down even once the
+   * network is back.
+   */
+  onStuck?: () => void | Promise<void>
+  stuckAfterMs?: number
+  now?: () => number
 }
 
 export function watchTunnel(opts: TunnelWatchOptions) {
@@ -69,6 +77,10 @@ export function watchTunnel(opts: TunnelWatchOptions) {
   let host: string | null = null
   let reportedMissing = false
   let timer: ReturnType<typeof setTimeout> | undefined
+  const now = opts.now ?? Date.now
+  const stuckAfter = opts.stuckAfterMs ?? 180_000
+  /** Since when cloudflared has answered on its metrics port with no edge connection; null while connected or not running. */
+  let downSince: number | null = null
   const urlOf = (h: string) => `https://${h}/`
 
   const deliver = async (found: string) => {
@@ -96,6 +108,15 @@ export function watchTunnel(opts: TunnelWatchOptions) {
       log(`no live tunnel on metrics port ${opts.metricsPort}; the Mini App is only on localhost until you start cloudflared`)
       reportedMissing = true
     }
+    // Running (its metrics answer) but connected nowhere: give it a few minutes to reconnect, then restart it.
+    if (p.hostname !== null && p.ready === 0) {
+      downSince ??= now()
+      if (opts.onStuck && now() - downSince >= stuckAfter) {
+        log(`tunnel running but disconnected for ${Math.round((now() - downSince) / 1000)}s; restarting it`)
+        downSince = null
+        await Promise.resolve(opts.onStuck()).catch(err => log(`tunnel restart failed: ${err instanceof Error ? err.message : String(err)}`))
+      }
+    } else downSince = null
     if (!stopped) timer = setTimeout(() => void tick(), live ? checkEvery : searchEvery)
   }
   void tick()

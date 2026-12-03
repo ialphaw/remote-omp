@@ -51,6 +51,36 @@ test('tunnel command matches the documented one', () => {
   expect(tunnelCommand(4122, 4123)).toBe('cloudflared tunnel --no-autoupdate --protocol http2 --metrics 127.0.0.1:4123 --url http://127.0.0.1:4122')
 })
 
+test('a tunnel running but disconnected for minutes is restarted; connected, or not running at all, is left alone', async () => {
+  let t = 0
+  let p: TunnelProbe = { hostname: 'omp.example.com', ready: 2 }
+  const restarts: number[] = []
+  const w = watchTunnel({
+    metricsPort: 1, hostname: 'omp.example.com', log: () => {}, onUrl: () => {},
+    probe: async () => p, now: () => t, onStuck: () => { restarts.push(t) },
+    checkEveryMs: 2, searchEveryMs: 2, stuckAfterMs: 1000,
+  })
+  const step = async (to: number) => { t = to; await Bun.sleep(15) }
+  await step(100)
+  // The network dropped: cloudflared answers, no edge connections.
+  p = { hostname: 'omp.example.com', ready: 0 }
+  await step(200)
+  await step(900)
+  expect(restarts).toEqual([])
+  await step(1300)
+  expect(restarts).toEqual([1300])
+  // Still down after the restart: the next one waits a full window again.
+  await step(1800)
+  expect(restarts).toEqual([1300])
+  // Not running at all (launchd restarts it): no restart from here; nor once reconnected.
+  p = { hostname: null, ready: 0 }
+  await step(5000)
+  p = { hostname: 'omp.example.com', ready: 2 }
+  await step(9000)
+  w.stop()
+  expect(restarts).toEqual([1300])
+})
+
 test('named tunnel: run command, and its fixed hostname is reported once connected (no /quicktunnel needed)', async () => {
   expect(tunnelCommand(4122, 4124, 'omp.example.com')).toBe('cloudflared tunnel --no-autoupdate --protocol http2 --metrics 127.0.0.1:4124 run --url http://127.0.0.1:4122 remote-omp')
   let ready = 0
