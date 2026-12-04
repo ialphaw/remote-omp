@@ -22,6 +22,8 @@ const state = {
   requestSignature: null, sheetSignature: null,
   usage: null, usageError: null, usageAt: 0, usageLoading: false, usageAnimated: false, usageSwitching: null,
   mac: null, macError: null, macAt: 0, macLoading: false,
+  /** The folder's other saved sessions for the Resume sheet; null until listed. */
+  sessionChoices: null, choicesError: null, choicesLoading: false,
 }
 const elements = {}
 
@@ -75,6 +77,20 @@ function tapButton({ log, ...attrs }, action, ...children) {
     actedAt = Date.now()
     note('act', { how })
     action()
+    // Handled before its click: the click still follows, at the finger, where the action may have put something
+    // else (the /resume sheet's Close button). That one click goes nowhere; on this button it is handled below.
+    // Clicks the page makes itself (opening the file picker) are not it.
+    if (how === 'pointerup' || how === 'touchend') {
+      const ghost = e => {
+        if (!e.isTrusted) return
+        document.removeEventListener('click', ghost, true)
+        if (button.contains(e.target)) return
+        e.preventDefault()
+        e.stopPropagation()
+      }
+      document.addEventListener('click', ghost, true)
+      setTimeout(() => document.removeEventListener('click', ghost, true), 800)
+    }
   }
   const far = (x, y) => Boolean(start) && Math.hypot(x - start.x, y - start.y) > DRAG_PX
   const button = h('button', {
@@ -733,6 +749,20 @@ function sendPrompt() {
   const text = elements.input.value.trim()
   const files = state.attachments
   if ((!text && !files.length) || elements.input.disabled) return perf.add({ k: 'tap', b: 'send', ev: 'nothing-to-send', empty: !text || undefined, disabled: elements.input.disabled || undefined })
+  // `/new` and `/resume`, as in the TUI: this session's terminal starts or switches sessions.
+  const slash = text.match(/^\/(new|resume)$/i)?.[1]?.toLowerCase()
+  if (slash) {
+    if (files.length) return toast(`📎 Attachments do not go with /${slash}`)
+    elements.input.value = ''
+    fitInput()
+    state.composerDraft = ''
+    syncSendButton()
+    if (slash === 'new') return newSession()
+    // A list to pick from: the keyboard would cover half of it, and a tap on a row while it is up moves the focus,
+    // closes it, and iOS drops that tap.
+    elements.input.blur()
+    return setSheet('resume')
+  }
   // `/btw question`, as in the TUI: a side question, not a message to the agent.
   const btw = text.match(/^\/btw(?:\s+([\s\S]*))?$/i)
   if (btw) {
@@ -1185,7 +1215,9 @@ function updateHeader(d) {
       h('button', { class: 'chip', 'data-k': 'model', onclick: openPalette }, 'Model'),
       h('button', { class: 'chip', 'data-k': 'compact', onclick: compact }, 'Compact'),
       h('button', { class: 'chip', 'data-k': 'btw', onclick: () => setSheet('btw') }, 'btw'),
-      h('button', { class: 'chip', 'data-k': 'mode', onclick: openPalette }, 'Mode'))
+      h('button', { class: 'chip', 'data-k': 'mode', onclick: openPalette }, 'Mode'),
+      h('button', { class: 'chip', 'data-k': 'new', onclick: newSession }, 'New'),
+      h('button', { class: 'chip', 'data-k': 'resume', onclick: () => setSheet('resume') }, 'Resume'))
     elements.chips.replaceChildren(...chips)
     elements.chips.hidden = chips.length === 0
   }
@@ -1563,6 +1595,8 @@ function compact() {
 
 function setSheet(sheet) {
   state.sheet = sheet
+  // Listed afresh each time it opens: sessions change on the Mac meanwhile.
+  if (sheet === 'resume') { state.sessionChoices = null; state.choicesError = null }
   if (!sheet) {
     closeSheetNode(elements.sheet, elements.sheetPanel)
     elements.sheet = null
@@ -1670,15 +1704,81 @@ function ensureModels() {
     })
 }
 
+function ensureSessionChoices() {
+  if (state.sheet !== 'resume' || state.sessionChoices !== null || state.choicesLoading) return
+  state.choicesLoading = true
+  const from = state.sessionId
+  api(`/api/sessions/${encodeURIComponent(from)}/command`, { command: { kind: 'list_sessions' } })
+    .then(a => {
+      if (state.sessionId !== from) return
+      state.sessionChoices = a.ok ? a.data.sessions : []
+      state.choicesError = a.ok ? null : a.error || 'failed'
+    })
+    .catch(e => { state.sessionChoices = []; state.choicesError = e.message })
+    .finally(() => {
+      state.choicesLoading = false
+      updateSheet(true)
+    })
+}
+
+/**
+ * A new or resumed session (OMP's /new, /resume): the session's terminal on the Mac switches, and the app follows
+ * it there. The one you left stays saved: Resume lists it.
+ */
+async function switchSession(cmd, okText) {
+  const from = state.sessionId
+  const ack = await command(cmd, okText)
+  const to = ack?.ok ? ack.data?.sessionId : null
+  if (!to || to === from || state.sessionId !== from) return
+  setSheet(null)
+  open(to)
+}
+
+const isWorking = () => state.detail?.status === 'working' || state.detail?.status === 'waiting'
+
+async function newSession() {
+  const ok = await confirmAction(isWorking()
+    ? 'Start a new session? The agent is working: this stops it. This conversation stays saved (Resume).'
+    : 'Start a new session in this terminal? This conversation stays saved (Resume).')
+  if (ok) return switchSession({ kind: 'new_session' }, 'New session')
+}
+
+async function resumeSession(s) {
+  const question = s.open
+    ? `“${s.title}” is open in another terminal on the Mac. Open it here as well?`
+    : isWorking() ? `Resume “${s.title}”? The agent is working: this stops it.` : null
+  if (question && !(await confirmAction(question))) return
+  return switchSession({ kind: 'resume_session', sessionId: s.id }, 'Resumed')
+}
+
+/** Under a day: "5m ago"; older: the date. */
+const lastUsed = ms => Date.now() - ms < 86_400_000 ? `${ago(ms)} ago` : new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+
+/** The folder's saved sessions, most recently used first, as OMP's /resume lists them; a tap switches to one. */
+function resumeContent(d) {
+  if (state.sessionChoices === null) return [h('p', { class: 'muted' }, 'Loading saved sessions…')]
+  if (state.choicesError) return [h('p', { class: 'muted' }, `Could not list sessions: ${state.choicesError}`)]
+  if (!state.sessionChoices.length) return [h('p', { class: 'muted' }, `No other saved sessions in ${tilde(d.cwd)}.`)]
+  return [
+    h('p', { class: 'muted resume-note' }, `Saved sessions in ${tilde(d.cwd)}. The terminal on the Mac switches to the one you pick.`),
+    ...state.sessionChoices.map(s => h('button', { class: 'resume-item', onclick: () => resumeSession(s) },
+      h('span', { class: 'resume-title' }, s.title),
+      h('span', { class: 'resume-when muted' }, s.open ? `${lastUsed(s.updatedAt)} · open on the Mac` : lastUsed(s.updatedAt)))),
+  ]
+}
+
 function updateSheet(force = false) {
   if (!state.sheet || !state.detail) return
   ensureModels()
+  ensureSessionChoices()
   const d = state.detail
   // The rename and btw sheets hold what you are typing: they are not rebuilt when the session changes underneath.
-  const signature = state.sheet === 'rename' || state.sheet === 'btw' ? JSON.stringify(state.sheet) : JSON.stringify([
-    state.sheet, d.model, d.thinking, d.modes, d.costUsd, d.tokens, d.contextWindow,
-    d.contextPercent, d.cwd, d.todos, d.subagents, d.jobs, state.models, state.openSub,
-  ])
+  const signature = state.sheet === 'rename' || state.sheet === 'btw' ? JSON.stringify(state.sheet)
+    : state.sheet === 'resume' ? JSON.stringify([state.sheet, state.sessionChoices, state.choicesError])
+    : JSON.stringify([
+      state.sheet, d.model, d.thinking, d.modes, d.costUsd, d.tokens, d.contextWindow,
+      d.contextPercent, d.cwd, d.todos, d.subagents, d.jobs, state.models, state.openSub,
+    ])
   if (!force && signature === state.sheetSignature) return
   state.sheetSignature = signature
   if (!elements.sheet) {
@@ -1696,9 +1796,9 @@ function updateSheet(force = false) {
     animate(elements.sheetPanel, [{ opacity: 0, transform: 'translateY(40%)' }, { opacity: 1, transform: 'none' }], 300)
   }
   const head = h('div', { class: 'palette-head' },
-    h('strong', {}, { info: 'Session info', todos: 'Todo list', agents: 'Subagents', jobs: 'Background jobs', rename: 'Rename session', btw: 'Side question (btw)' }[state.sheet] || 'Controls'),
+    h('strong', {}, { info: 'Session info', todos: 'Todo list', agents: 'Subagents', jobs: 'Background jobs', rename: 'Rename session', btw: 'Side question (btw)', resume: 'Resume a session' }[state.sheet] || 'Controls'),
     h('button', { class: 'close-sheet', onclick: () => setSheet(null), 'aria-label': 'Close' }, 'Close'))
-  const content = { info: infoContent, todos: todosContent, agents: agentsContent, jobs: jobsContent, rename: renameContent, btw: btwContent }[state.sheet] || commandContent
+  const content = { info: infoContent, todos: todosContent, agents: agentsContent, jobs: jobsContent, rename: renameContent, btw: btwContent, resume: resumeContent }[state.sheet] || commandContent
   elements.sheetBody.replaceChildren(...content(d))
   // The grabber says it can be swiped down; Close stays for one tap.
   elements.sheetPanel.replaceChildren(h('div', { class: 'sheet-grabber', 'aria-hidden': 'true' }), head, elements.sheetBody)
@@ -1911,6 +2011,8 @@ function commandContent(d) {
         : h('button', { class: 'action', onclick: () => { const text = takeComposerText(); command({ kind: 'mode', request: text ? { mode: 'loop', action: 'enter', prompt: text } : { mode: 'loop', action: 'enter' } }, 'Loop started') } }, 'Loop')),
     h('h3', {}, 'Session'),
     h('div', { class: 'control-row' },
+      h('button', { class: 'action', onclick: newSession }, 'New session'),
+      h('button', { class: 'action', onclick: () => setSheet('resume') }, 'Resume…'),
       h('button', { class: 'action', onclick: compact }, 'Compact'),
       h('button', { class: 'action', onclick: () => setSheet('btw') }, 'Side question (btw)'),
       h('button', { class: 'action stop', onclick: () => command({ kind: 'abort' }, 'Stopped') }, 'Stop turn'),
@@ -2254,6 +2356,8 @@ function open(id) {
   state.rev = null
   state.models = null
   state.modelLoading = false
+  state.sessionChoices = null
+  state.choicesError = null
   state.composerDraft = ''
   state.askDraftRequestId = null
   state.pending = []

@@ -20,6 +20,8 @@ const MINIAPP = join(import.meta.dir, '..', '..', 'src', 'miniapp')
 export function startFixture() {
   const registry = new SessionRegistry()
   const commands: [string, Command][] = []
+  /** Saved sessions the fake Mac can resume. */
+  const savedTitles: Record<string, string> = { 'saved-1': 'Payments retry bug' }
   const transcribed: { bytes: number; type: string }[] = []
   /** Where the fake Mac saves photos and files sent with prompts. */
   const uploadDir = mkdtempSync(join(tmpdir(), 'romp-e2e-uploads-'))
@@ -103,6 +105,22 @@ export function startFixture() {
         const q = { kind: 'btw' as const, id: `btw-${commands.length}`, question: command.text }
         registry.applyEvent(sessionId, { ...q, answer: '', done: false })
         setTimeout(() => registry.applyEvent(sessionId, { ...q, answer: 'It is **BOX-12**.', done: true }), 600)
+      }
+      // /new and /resume: the terminal leaves this session (offline here) and says hello as the other one.
+      if (command.kind === 'new_session' || command.kind === 'resume_session') {
+        const to = command.kind === 'new_session' ? `${sessionId}-new` : command.sessionId
+        const cwd = registry.get(sessionId)?.info.cwd ?? '/work'
+        registry.disconnect(sessionId)
+        registry.connect({ sessionId: to, title: command.kind === 'new_session' ? 'New session' : savedTitles[to] ?? to, cwd, model: 'anthropic/claude-opus', thinking: 'low', build: codeFingerprint() })
+        if (command.kind === 'resume_session') registry.applyEvent(to, { kind: 'history', reason: 'switch', items: [{ at: Date.now(), kind: 'assistant', text: `Back in ${savedTitles[to] ?? to}.` }] })
+        return { ok: true, data: { sessionId: to } }
+      }
+      // The folder's saved sessions; "s1" is also open in another terminal (connected here).
+      if (command.kind === 'list_sessions') {
+        return { ok: true, data: { sessions: [
+          { id: 'saved-1', title: savedTitles['saved-1'], updatedAt: Date.now() - 2 * 3600_000 },
+          { id: 's1', title: 'Atlas Desk', updatedAt: Date.now() - 5 * 86_400_000 },
+        ] } }
       }
       return { ok: true }
     },

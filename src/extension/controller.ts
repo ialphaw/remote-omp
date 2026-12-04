@@ -10,6 +10,7 @@ import {
   type JobInfo,
   type PromptFile,
   type RequestPayload,
+  type SessionChoice,
   type SessionEvent,
   type SessionInfo,
   type SubagentInfo,
@@ -47,6 +48,12 @@ export interface Host {
   remoteOff(): void
   /** OMP's background and subagent (`task`) jobs, running and recently finished; null when OMP cannot say. */
   jobs(): JobSnapshot[] | null
+  /** OMP's /new: this terminal starts a fresh session; resolves with its id. */
+  newSession(): Promise<string>
+  /** The folder's other saved sessions (what OMP's /resume lists), most recently used first. */
+  listSessions(): SessionChoice[]
+  /** OMP's /resume: this terminal switches to the saved session `id`; resolves with its id. */
+  resumeSession(id: string): Promise<string>
 }
 
 export interface AgentMessageLike {
@@ -207,6 +214,8 @@ export function historyFromEntries(entries: unknown[], limit = HISTORY_MAX): His
 const SUMMARY_MAX = 800
 /** A streaming side answer (/btw) goes to the phone at most this often. */
 const BTW_STREAM_MS = 400
+/** After a compaction, how long a message OMP held during it may take to reach the agent before it counts as unsent. */
+const COMPACTION_HANDOFF_MS = 10_000
 const PLAN_MAX = 20_000
 
 interface PendingAsk {
@@ -251,6 +260,8 @@ export class RemoteController {
    * first. OMP queues them; each joins the conversation (a user `message_end`) when the agent takes it.
    */
   private queued: string[] = []
+  /** When the last compaction ended: OMP hands a message held during it to the agent just after. */
+  private compactionEndedAt = Number.NEGATIVE_INFINITY
   private btwSeq = 0
 
   constructor(
@@ -264,6 +275,11 @@ export class RemoteController {
    * `reason` lets the daemon decide whether to post a recap (it skips one on plain reconnects).
    */
   hello(reason: HistoryReason = 'reconnect'): void {
+    // A switch (OMP's /new or /resume) leaves the previous session behind, and what was queued in it.
+    if (reason === 'switch') {
+      this.queued = []
+      this.compactingFrom = null
+    }
     this.send({ type: 'hello', v: PROTOCOL_VERSION, session: this.host.sessionInfo() })
     this.emitState()
     this.sessionCost = this.host.sessionCost()
@@ -371,7 +387,7 @@ export class RemoteController {
   private async run(c: Command): Promise<Ack> {
     switch (c.kind) {
       case 'prompt': {
-        const busy = !this.host.isIdle()
+        const busy = this.busy()
         this.host.sendUserMessage(c.text, c.files)
         this.userMessage(c.text, busy)
         return { ok: true, data: { steered: busy, queued: busy } }
@@ -434,7 +450,22 @@ export class RemoteController {
         this.sideQuestion(id, question)
         return { ok: true, data: { id } }
       }
+      case 'new_session':
+        return { ok: true, data: { sessionId: await this.host.newSession() } }
+      case 'list_sessions':
+        return { ok: true, data: { sessions: this.host.listSessions() } }
+      case 'resume_session':
+        if (typeof c.sessionId !== 'string' || !c.sessionId) return { ok: false, error: 'no session given' }
+        return { ok: true, data: { sessionId: await this.host.resumeSession(c.sessionId) } }
     }
+  }
+
+  /**
+   * Whether a message now would wait: the agent is working, or OMP is compacting (it holds the message until the
+   * compaction ends, then the agent reads it), even though OMP calls itself idle then.
+   */
+  private busy(): boolean {
+    return !this.host.isIdle() || this.compactingFrom !== null
   }
 
   /**
@@ -485,7 +516,7 @@ export class RemoteController {
    */
   onUserInput(text: string): void {
     if (!text.trim() || /^\/[a-z][\w:-]*(\s|$)/i.test(text.trim())) return
-    this.userMessage(text, !this.host.isIdle())
+    this.userMessage(text, this.busy())
   }
 
   /**
@@ -522,6 +553,8 @@ export class RemoteController {
    */
   settleQueue(): void {
     if (!this.queued.length || !this.host.isIdle() || this.host.hasPendingMessages()) return
+    // A message held during a compaction is in no OMP queue; it goes to the agent once the compaction ends.
+    if (this.compactingFrom !== null || this.now() - this.compactionEndedAt < COMPACTION_HANDOFF_MS) return
     const unsent = this.queued
     this.queued = []
     this.event({ kind: 'queue', items: [], unsent })
@@ -601,6 +634,7 @@ export class RemoteController {
     const usage = this.host.contextUsage()
     const before = this.compactingFrom
     this.compactingFrom = null
+    this.compactionEndedAt = this.now()
     this.event(error
       ? { kind: 'compaction', phase: 'end', error }
       : { kind: 'compaction', phase: 'end', ...(before ? { tokensBefore: before } : {}), ...(usage.tokens !== undefined ? { tokensAfter: usage.tokens } : {}) })

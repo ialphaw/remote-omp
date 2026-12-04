@@ -250,6 +250,11 @@ button { cursor: pointer; }
 /* The btw sheet: its own question box (16px, so iOS does not zoom). */
 .btw-hint { margin: 0 0 10px; color: var(--muted); font-size: 13px; line-height: 1.45; }
 .btw-input { width: 100%; min-height: 84px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); caret-color: var(--accent); font: inherit; font-size: 16px; resize: none; }
+/* Resume: one row per saved session, its name over when it was last used. */
+.resume-note { margin: 0 0 10px; font-size: 13px; line-height: 1.45; }
+.resume-item { display: block; width: 100%; margin-bottom: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 14px; background: rgb(255 255 255 / .8); color: var(--ink); font: inherit; text-align: left; }
+.resume-title { display: block; overflow: hidden; font-size: 15px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.resume-when { display: block; padding-top: 3px; font-size: 12.5px; }
 .md-table { margin: 0 0 12px; overflow-x: auto; -webkit-overflow-scrolling: touch; }
 /* A Mermaid diagram at its natural size on a white card; wider than the bubble, it scrolls sideways. */
 .md-diagram { margin: 0 0 12px; }

@@ -10,6 +10,16 @@ export interface SessionInfo {
   build?: string
 }
 
+/** A saved OMP session of the same folder, as OMP's /resume lists it. */
+export interface SessionChoice {
+  id: string
+  title: string
+  /** When the session file last changed (ms). */
+  updatedAt: number
+  /** Set by the daemon: the session is open in a terminal on the Mac right now. */
+  open?: boolean
+}
+
 export interface Usage {
   costUsd: number
   contextPercent: number | null
@@ -154,9 +164,16 @@ export type Command =
   | { kind: 'rename'; title: string }
   /** A side question (OMP's /btw); the answer comes back as `btw` events. */
   | { kind: 'btw'; text: string }
+  /** OMP's /new: the session's terminal starts a fresh session; acked with `{ sessionId }` of the new one. */
+  | { kind: 'new_session' }
+  /** The folder's other saved sessions (`{ sessions: SessionChoice[] }`), newest first. */
+  | { kind: 'list_sessions' }
+  /** OMP's /resume: the session's terminal switches to this saved session; acked with `{ sessionId }`. */
+  | { kind: 'resume_session'; sessionId: string }
 
 export const COMMAND_KINDS: ReadonlySet<string> = new Set([
   'prompt', 'abort', 'set_model', 'set_thinking', 'compact', 'mode', 'answer_ask', 'resolve_plan', 'list_models', 'remote_off', 'rename', 'btw',
+  'new_session', 'list_sessions', 'resume_session',
 ])
 
 export interface Ack {

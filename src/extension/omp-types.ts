@@ -25,6 +25,8 @@ export interface CtxLike {
     getBranch?(): unknown[]
     /** Spike-verified shape includes `cost` (USD) and `subagentCost`. */
     getUsageStatistics?(): { cost?: number } | undefined
+    /** The folder OMP saves this cwd's sessions in (what its /resume picker lists). */
+    getSessionDir?(): string
   }
   models: { list(): ModelLike[]; current(): ModelLike | undefined; resolve(spec: string): ModelLike | undefined }
   isIdle(): boolean
@@ -43,6 +45,15 @@ export interface CtxLike {
   getPendingPlanReview?(): PlanReviewRequest | undefined
   /** Background jobs of this session (verified on 18.22: running + the 5 most recent). */
   getAsyncJobSnapshot?(): AsyncJobSnapshot | null
+}
+
+/**
+ * A command handler's context (OMP `ExtensionCommandContext`). In the TUI its newSession/switchSession are /new and
+ * /resume: the session changes and the terminal redraws (verified in the 19.4 binary). `switchSession` takes the file.
+ */
+export interface CmdCtxLike extends CtxLike {
+  newSession(options?: { parentSession?: string }): Promise<{ cancelled: boolean }>
+  switchSession(sessionPath: string): Promise<{ cancelled: boolean }>
 }
 
 /** `plan_review_requested` payload in OMP 18.22 (also what getPendingPlanReview returns); verified from the binary. */

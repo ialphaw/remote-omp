@@ -26,6 +26,9 @@ function fakeHost(overrides: Partial<Host> = {}) {
     sessionCost: () => 0,
     remoteOff: () => { calls.push(['remoteOff']) },
     jobs: () => [],
+    newSession: async () => { calls.push(['newSession']); return 's2' },
+    listSessions: () => [{ id: 's0', title: 'Payments retry bug', updatedAt: 5 }],
+    resumeSession: async id => { calls.push(['resumeSession', id]); return id },
     ...overrides,
   }
   return { host, calls }
@@ -126,6 +129,49 @@ describe('commands', () => {
     sent = []
     new RemoteController(fakeHost().host, send, () => 7).hello()
     expect(events().filter(e => e.kind === 'run_start')).toEqual([])
+  })
+
+  test('new and resume switch the terminal to another session and answer with its id; list gives the saved ones', async () => {
+    const { host, calls } = fakeHost()
+    const c = new RemoteController(host, send)
+    await c.handleCommand('n', { kind: 'new_session' })
+    await c.handleCommand('l', { kind: 'list_sessions' })
+    await c.handleCommand('r', { kind: 'resume_session', sessionId: 's0' })
+    await c.handleCommand('x', { kind: 'resume_session', sessionId: '' })
+    expect(calls).toEqual([['newSession'], ['resumeSession', 's0']])
+    expect(acks()).toEqual([
+      { type: 'ack', commandId: 'n', ok: true, data: { sessionId: 's2' } },
+      { type: 'ack', commandId: 'l', ok: true, data: { sessions: [{ id: 's0', title: 'Payments retry bug', updatedAt: 5 }] } },
+      { type: 'ack', commandId: 'r', ok: true, data: { sessionId: 's0' } },
+      { type: 'ack', commandId: 'x', ok: false, error: 'no session given' },
+    ])
+  })
+
+  test('a message sent while OMP compacts waits queued (OMP holds it, though it calls itself idle) until the agent reads it', async () => {
+    let t = 0
+    const { host } = fakeHost()
+    const c = new RemoteController(host, send, () => t)
+    c.onCompaction('start')
+    await c.handleCommand('c1', { kind: 'prompt', text: 'after the compact' })
+    c.onUserInput('typed on the Mac meanwhile')
+    c.settleQueue()
+    t = 60_000
+    c.onCompaction('end')
+    // The jobs timer between the compaction's end and the agent taking the messages: still not unsent.
+    t = 62_000
+    c.settleQueue()
+    c.onMessageEnd({ role: 'user', content: 'after the compact' })
+    expect(acks()).toEqual([{ type: 'ack', commandId: 'c1', ok: true, data: { steered: true, queued: true } }])
+    expect(events().filter(e => e.kind === 'queue' || e.kind === 'user_message')).toEqual([
+      { kind: 'queue', items: ['after the compact'] },
+      { kind: 'queue', items: ['after the compact', 'typed on the Mac meanwhile'] },
+      { kind: 'user_message', text: 'after the compact' },
+      { kind: 'queue', items: ['typed on the Mac meanwhile'] },
+    ])
+    // Long after, one the agent never took is reported unsent as usual.
+    t = 80_000
+    c.settleQueue()
+    expect(events().at(-1)).toEqual({ kind: 'queue', items: [], unsent: ['typed on the Mac meanwhile'] })
   })
 
   test('btw answers a side question without sending a message: the answer streams, then the final reply', async () => {

@@ -5,7 +5,8 @@ import type { PromptFile } from '../protocol/messages'
 import { remoteDir, socketPath } from '../protocol/paths'
 import { Bridge, type BridgeState } from './bridge'
 import { RemoteController, type Host, type JobSnapshot } from './controller'
-import type { AsyncJobSnapshot, CtxLike, PiLike, UserBlock, UserContent } from './omp-types'
+import { listSessions, sessionFile } from './sessions'
+import type { AsyncJobSnapshot, CmdCtxLike, CtxLike, PiLike, UserBlock, UserContent } from './omp-types'
 
 /** Fingerprint of the code this process loaded; it never changes until OMP restarts. */
 const BUILD = (() => {
@@ -84,6 +85,11 @@ const JOBS_POLL_MS = 2_000
 let remote: { ctl: RemoteController; bridge: Bridge; stopJobs: () => void } | null = null
 let mainCtx: CtxLike | null = null
 let mainPi: PiLike | null = null
+/**
+ * The context of the `/remote on` command. Only a command's context can start or switch sessions (OMP's /new and
+ * /resume, with the TUI redrawn); it stays valid for this terminal after that command returns.
+ */
+let sessionCtl: CmdCtxLike | null = null
 
 type MainCtxLike = CtxLike & { agent: { kind: 'main' } }
 export const isMain = (c: CtxLike | undefined): c is MainCtxLike =>
@@ -98,6 +104,17 @@ export function forwardPendingPlanReview(ctl: RemoteController, c: CtxLike): voi
 function need(): { c: CtxLike; p: PiLike } {
   if (!mainCtx || !mainPi) throw new Error('session context not ready')
   return { c: mainCtx, p: mainPi }
+}
+
+function needSessionControl(): CmdCtxLike {
+  if (!sessionCtl) throw new Error('turn remote on again in this terminal (/remote on) to switch sessions from the phone')
+  return sessionCtl
+}
+
+const sessionDir = () => {
+  const dir = need().c.sessionManager.getSessionDir?.()
+  if (!dir) throw new Error('this OMP does not say where its sessions are saved')
+  return dir
 }
 
 const host: Host = {
@@ -192,6 +209,19 @@ const host: Host = {
     }, 50)
   },
   jobs: () => readJobs(need().c.getAsyncJobSnapshot?.()),
+  newSession: async () => {
+    const r = await needSessionControl().newSession()
+    if (r?.cancelled) throw new Error('the Mac did not start a new session')
+    return need().c.sessionManager.getSessionId()
+  },
+  listSessions: () => listSessions(sessionDir(), need().c.sessionManager.getSessionId()),
+  resumeSession: async id => {
+    const file = sessionFile(sessionDir(), id)
+    if (!file) throw new Error('that session is no longer saved on the Mac')
+    const r = await needSessionControl().switchSession(file)
+    if (r?.cancelled) throw new Error('the Mac did not switch sessions')
+    return need().c.sessionManager.getSessionId()
+  },
 }
 
 function turnOn(c: CtxLike): string {
@@ -263,8 +293,10 @@ export default function remoteOmp(pi: PiLike) {
         return
       }
       const arg = args.trim().toLowerCase()
-      if (arg === '' || arg === 'on') c.ui.notify(turnOn(c), 'info')
-      else if (arg === 'off') {
+      if (arg === '' || arg === 'on') {
+        sessionCtl = c as CmdCtxLike
+        c.ui.notify(turnOn(c), 'info')
+      } else if (arg === 'off') {
         turnOff()
         c.ui.notify('remote off', 'info')
       } else if (arg === 'status') c.ui.notify(remote ? (remote.bridge.connected ? 'remote on (connected)' : 'remote on (connecting…)') : 'remote off', 'info')

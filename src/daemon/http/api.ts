@@ -1,7 +1,7 @@
 import { realpath, stat } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join, resolve } from 'node:path'
 import { formatAskAnswer, parseAskForm, type AskValues } from '../../protocol/askForm'
-import { COMMAND_KINDS, withAttachedNote, type Ack, type Command } from '../../protocol/messages'
+import { COMMAND_KINDS, withAttachedNote, type Ack, type Command, type SessionChoice } from '../../protocol/messages'
 import { statusOf, type SessionRecord, type SessionRegistry } from '../registry'
 import { needsYouText, redact } from '../telegram/format'
 import type { Transcriber } from '../stt'
@@ -9,6 +9,9 @@ import { AttachmentError, saveAttachments } from '../uploads'
 import type { MacStatsSource } from '../macstats'
 import type { AccountSwitch, UsageSource } from '../usage'
 import { validateInitData } from './initData'
+
+/** Commands only newer extension code answers: a session still on older code gets told to restart instead. */
+const STALE_KINDS: ReadonlySet<string> = new Set(['rename', 'btw', 'new_session', 'list_sessions', 'resume_session'])
 
 export interface ApiDeps {
   registry: SessionRegistry
@@ -244,8 +247,8 @@ export function createHandler(deps: ApiDeps): (req: Request) => Promise<Response
       const body = (await req.json().catch(() => null)) as { command?: { kind?: unknown; text?: unknown; attachments?: unknown } } | null
       const kind = body?.command?.kind
       if (typeof kind !== 'string' || !COMMAND_KINDS.has(kind)) return json({ error: 'invalid command' }, 400)
-      // Sessions started before rename or /btw existed answer them with nothing; say what to do instead of "failed".
-      if ((kind === 'rename' || kind === 'btw') && rec.stale) return json({ ok: false, error: 'restart this session on the Mac first (omp -r, then /remote on)' })
+      // Sessions started before these existed answer them with nothing; say what to do instead of "failed".
+      if (STALE_KINDS.has(kind) && rec.stale) return json({ ok: false, error: 'restart this session on the Mac first (omp -r, then /remote on)' })
       const { attachments, ...command } = body!.command as Command & { attachments?: unknown }
       // Photos and files from the phone: saved here, their paths appended to the prompt, and passed to the session.
       if (command.kind === 'prompt' && attachments !== undefined) {
@@ -261,6 +264,13 @@ export function createHandler(deps: ApiDeps): (req: Request) => Promise<Response
       }
       // Only the daemon names files on the Mac: paths a client sends are dropped.
       if (command.kind === 'prompt') return json(await deps.sendCommand(sessionId, { kind: 'prompt', text: command.text }))
+      if (command.kind === 'list_sessions') {
+        // Which of them a terminal on the Mac has open right now: resuming one there too opens it twice.
+        const ack = await deps.sendCommand(sessionId, command)
+        const sessions = (ack.data as { sessions?: SessionChoice[] } | undefined)?.sessions
+        if (!ack.ok || !Array.isArray(sessions)) return json(ack)
+        return json({ ...ack, data: { sessions: sessions.map(s => ({ ...s, title: redact(s.title), ...(deps.registry.get(s.id)?.connected ? { open: true } : {}) })) } })
+      }
       return json(await deps.sendCommand(sessionId, command as Command))
     }
     if (req.method === 'POST' && m[2] === 'ask' && m[3]) {

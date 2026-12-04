@@ -256,6 +256,37 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     fx.registry.applyEvent('s2', { kind: 'state', model: 'anthropic/claude-opus', thinking: 'low', modes: 'none', title: 'Docs Site' })
   })
 
+  test('New starts a fresh session in that terminal and the app follows it; /resume lists the saved sessions and switches to the one tapped', async () => {
+    fx.addSession('sw1', 'Switch Desk', 4)
+    fx.registry.applyEvent('sw1', { kind: 'turn_done', summary: '', fullText: '', costUsd: 0, durationMs: 0 })
+    await phone.page.reload()
+    await phone.openSession('Switch Desk')
+    const title = () => phone.page.evaluate(() => document.querySelector('.session-top .title')!.textContent)
+    await phone.tap('.chips [data-k="new"]')
+    await phone.page.waitForFunction(() => document.querySelector('.session-top .title')!.textContent === 'New session')
+    expect(fx.commands.at(-1)).toEqual(['sw1', { kind: 'new_session' }])
+    // Asked first: it leaves this conversation (saved, in Resume).
+    expect(await phone.page.evaluate(() => (window as unknown as { __confirms: string[] }).__confirms)).toEqual(['Start a new session in this terminal? This conversation stays saved (Resume).'])
+    // Typed as in the TUI: the list of saved sessions, when each was last used, and which a terminal has open.
+    await phone.openKeyboard()
+    await phone.page.keyboard.type('/resume')
+    await phone.tap('.composer .send')
+    await phone.page.waitForSelector('.sheet-panel:has-text("Resume a session") .resume-item')
+    expect(fx.commands.at(-1)).toEqual(['sw1-new', { kind: 'list_sessions' }])
+    expect(await phone.page.inputValue('.composer textarea')).toBe('')
+    const rows = await phone.page.$$eval('.resume-item', els => els.map(e => [e.querySelector('.resume-title')!.textContent, e.querySelector('.resume-when')!.textContent]))
+    expect(rows[0]).toEqual(['Payments retry bug', '2h ago'])
+    expect(rows[1]![0]).toBe('Atlas Desk')
+    expect(rows[1]![1]).toEndWith(' · open on the Mac')
+    await phone.tap('.resume-item:has-text("Payments retry bug")')
+    await phone.page.waitForSelector('.msg:has-text("Back in Payments retry bug.")')
+    expect(await title()).toBe('Payments retry bug')
+    expect(fx.commands.at(-1)).toEqual(['sw1-new', { kind: 'resume_session', sessionId: 'saved-1' }])
+    expect(await phone.page.locator('.sheet').count()).toBe(0)
+    // Idle and open nowhere else: resuming asked nothing more.
+    expect(await phone.page.evaluate(() => (window as unknown as { __confirms: string[] }).__confirms)).toHaveLength(1)
+  })
+
   test('the message box: text on a full-width row on top, ⌄ + and ↑ on a row below, empty or with several lines', async () => {
     await phone.openSession('Atlas Desk')
     await phone.openKeyboard()
