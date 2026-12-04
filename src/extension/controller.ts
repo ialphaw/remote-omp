@@ -208,9 +208,23 @@ export function historyFromEntries(entries: unknown[], limit = HISTORY_MAX): His
     }
     flush()
   }
-  return items.slice(-limit)
+  const recent = items.slice(-limit)
+  // The whole history goes to the daemon as one socket line (at most 4 MB); screenshots in tool results are most of
+  // it, so only the newest ones up to HISTORY_IMAGE_BUDGET keep theirs. Over the limit, the daemon dropped the line
+  // and the phone showed the session empty.
+  let budget = HISTORY_IMAGE_BUDGET
+  for (let i = recent.length - 1; i >= 0; i--) {
+    const item = recent[i]!
+    if (!item.images) continue
+    const size = item.images.reduce((n, im) => n + im.data.length, 0)
+    if (size <= budget) budget -= size
+    else delete item.images
+  }
+  return recent
 }
 
+/** Base64 bytes of tool screenshots a resent history may carry in total (the socket line limit is 4 MB). */
+const HISTORY_IMAGE_BUDGET = 2_000_000
 const SUMMARY_MAX = 800
 /** A streaming side answer (/btw) goes to the phone at most this often. */
 const BTW_STREAM_MS = 400

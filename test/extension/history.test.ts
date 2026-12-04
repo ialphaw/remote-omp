@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { historyFromEntries, RemoteController, toolDetail, toolImages, toolOutput, type Host } from '../../src/extension/controller'
+import { encode } from '../../src/protocol/messages'
 import type { ExtToDaemon } from '../../src/protocol/messages'
 
 const at = (s: string) => `2026-11-18T08:00:${s}.000Z`
@@ -14,6 +15,18 @@ const ENTRIES = [
 ]
 
 describe('historyFromEntries', () => {
+  test('a session full of screenshots still fits one socket line: only the newest images up to the budget stay', () => {
+    const png = 'A'.repeat(1_500_000)
+    const entries = Array.from({ length: 6 }, (_, n) => [
+      { type: 'message', timestamp: '2026-12-04T10:00:00Z', message: { role: 'assistant', content: [{ type: 'toolCall', id: `t${n}`, name: 'browser', arguments: { action: 'screenshot' } }] } },
+      { type: 'message', message: { role: 'toolResult', toolCallId: `t${n}`, content: [{ type: 'image', data: png, mimeType: 'image/png' }] } },
+    ]).flat()
+    const items = historyFromEntries(entries)
+    expect(items.map(i => i.images?.length ?? 0)).toEqual([0, 0, 0, 0, 0, 1])
+    const line = encode({ type: 'event', event: { kind: 'history', reason: 'reconnect', items } })
+    expect(line.length).toBeLessThan(4 * 1024 * 1024)
+  })
+
   test('keeps prompts, assistant text and tool calls in order, with each call and its cleaned-up output', () => {
     expect(historyFromEntries(ENTRIES)).toEqual([
       { at: Date.parse(at('01')), kind: 'user', text: 'run echo hi' },
