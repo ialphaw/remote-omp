@@ -1215,9 +1215,7 @@ function updateHeader(d) {
       h('button', { class: 'chip', 'data-k': 'model', onclick: openPalette }, 'Model'),
       h('button', { class: 'chip', 'data-k': 'compact', onclick: compact }, 'Compact'),
       h('button', { class: 'chip', 'data-k': 'btw', onclick: () => setSheet('btw') }, 'btw'),
-      h('button', { class: 'chip', 'data-k': 'mode', onclick: openPalette }, 'Mode'),
-      h('button', { class: 'chip', 'data-k': 'new', onclick: newSession }, 'New'),
-      h('button', { class: 'chip', 'data-k': 'resume', onclick: () => setSheet('resume') }, 'Resume'))
+      h('button', { class: 'chip', 'data-k': 'mode', onclick: openPalette }, 'Mode'))
     elements.chips.replaceChildren(...chips)
     elements.chips.hidden = chips.length === 0
   }

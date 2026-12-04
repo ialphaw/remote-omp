@@ -262,7 +262,10 @@ describe.skipIf(!hasChrome)('Mini App on a phone', () => {
     await phone.page.reload()
     await phone.openSession('Switch Desk')
     const title = () => phone.page.evaluate(() => document.querySelector('.session-top .title')!.textContent)
-    await phone.tap('.chips [data-k="new"]')
+    // The chip row stays short enough to fit without scrolling; New and Resume live in the Controls sheet.
+    expect(await phone.page.$eval('nav.chips', n => n.scrollWidth <= n.clientWidth)).toBe(true)
+    await phone.tap('.chips [data-k="mode"]')
+    await phone.tap('.sheet-panel .action:has-text("New session")')
     await phone.page.waitForFunction(() => document.querySelector('.session-top .title')!.textContent === 'New session')
     expect(fx.commands.at(-1)).toEqual(['sw1', { kind: 'new_session' }])
     // Asked first: it leaves this conversation (saved, in Resume).
