@@ -51,6 +51,24 @@ test('tunnel command matches the documented one', () => {
   expect(tunnelCommand(4122, 4123)).toBe('cloudflared tunnel --no-autoupdate --protocol http2 --metrics 127.0.0.1:4123 --url http://127.0.0.1:4122')
 })
 
+test('a named tunnel cloudflared counts as connected but Cloudflare answers 530 for is reported disconnected', async () => {
+  let publicStatus = 530
+  const metrics = Bun.serve({ port: 0, fetch: () => Response.json({ status: 200, readyConnections: 2 }) })
+  const site = Bun.serve({ port: 0, fetch: () => new Response('error code: 1033', { status: publicStatus }) })
+  try {
+    const url = `http://127.0.0.1:${site.port}/`
+    const port = metrics.port!
+    expect(await probeTunnel(port, 'omp.example.com', url)).toEqual({ hostname: 'omp.example.com', ready: 0 })
+    publicStatus = 200
+    expect(await probeTunnel(port, 'omp.example.com', url)).toEqual({ hostname: 'omp.example.com', ready: 2 })
+    // Unreachable from here (no network): says nothing about the tunnel.
+    expect(await probeTunnel(port, 'omp.example.com', 'http://127.0.0.1:9/')).toEqual({ hostname: 'omp.example.com', ready: 2 })
+  } finally {
+    metrics.stop(true)
+    site.stop(true)
+  }
+})
+
 test('a tunnel running but disconnected for minutes is restarted; connected, or not running at all, is left alone', async () => {
   let t = 0
   let p: TunnelProbe = { hostname: 'omp.example.com', ready: 2 }

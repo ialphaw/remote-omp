@@ -9,20 +9,29 @@ export interface TunnelProbe {
 
 /**
  * Asks cloudflared's metrics server for the tunnel's state. `fixedHostname`: a named tunnel on your own domain, which
- * keeps its address; only whether it is connected is read.
+ * keeps its address; only whether it is connected is read. cloudflared can count connections that are already dead
+ * (seen behind the Mac's VPN after a network drop: `/ready` said 2 for hours while Cloudflare answered 530 / Error
+ * 1033), so a named tunnel's public address is also asked: Cloudflare's 530 means it reaches no connection.
  */
-export async function probeTunnel(metricsPort: number, fixedHostname?: string): Promise<TunnelProbe> {
+export async function probeTunnel(metricsPort: number, fixedHostname?: string, publicUrl = fixedHostname ? `https://${fixedHostname}/` : undefined): Promise<TunnelProbe> {
   const get = async (path: string) => {
     const res = await fetch(`http://127.0.0.1:${metricsPort}${path}`, { signal: AbortSignal.timeout(5_000) })
     return (await res.json()) as Record<string, unknown>
   }
+  let probe: TunnelProbe
   try {
     const [quick, ready] = await Promise.all([fixedHostname ? Promise.resolve<Record<string, unknown>>({}) : get('/quicktunnel'), get('/ready')])
     const hostname = fixedHostname || (typeof quick.hostname === 'string' && quick.hostname ? quick.hostname : null)
-    return { hostname, ready: Number(ready.readyConnections ?? 0) }
+    probe = { hostname, ready: Number(ready.readyConnections ?? 0) }
   } catch {
     return { hostname: null, ready: 0 }
   }
+  if (probe.ready > 0 && publicUrl) {
+    // Only Cloudflare's own 530 counts: a timeout or no network here says nothing about the tunnel.
+    const status = await fetch(publicUrl, { method: 'HEAD', signal: AbortSignal.timeout(10_000) }).then(r => r.status, () => 0)
+    if (status === 530) probe.ready = 0
+  }
+  return probe
 }
 
 /**
