@@ -50,15 +50,19 @@ you can read what happened and tell the agent what to do next. It runs in the te
 
 ```mermaid
 flowchart LR
-  subgraph Mac
-    T1["OMP session<br/>(/remote on)"] -- unix socket --> D["remote-omp daemon<br/>launchd, 127.0.0.1:4122"]
-    T2["OMP session<br/>(/remote on)"] -- unix socket --> D
-    D -- serves --> M["Mini App<br/>(static files)"]
-    C["cloudflared<br/>launchd"] -- forwards to --> D
+  P["📱 Phone<br/>Telegram + Mini App"]
+  TG["Telegram<br/>Bot API"]
+  CF["Cloudflare<br/>tunnel"]
+  subgraph Mac["Your Mac"]
+    C["cloudflared"]
+    D["remote-omp daemon<br/>127.0.0.1:4122"]
+    S1["OMP session<br/>/remote on"]
+    S2["OMP session<br/>/remote on"]
   end
-  D -- Bot API --> TG["Telegram"]
-  TG -- cards + Open --> P["📱 Your phone"]
-  P -- HTTPS --> CF["Cloudflare"] --> C
+  D -- "cards" --> TG -- "notifications" --> P
+  P -- "Mini App (HTTPS)" --> CF --> C --> D
+  D <-- "unix socket" --> S1
+  D <-- "unix socket" --> S2
 ```
 
 - **The extension** (`src/extension`) loads into every OMP session but stays silent until you type `/remote on` there. It then streams that session's events to the daemon and carries out commands from the phone.
@@ -77,7 +81,8 @@ Paste this into OMP, Claude Code, Codex or any agent that can run commands on yo
 ```text
 Install remote-omp on this Mac by following the runbook at
 https://github.com/ialphaw/remote-omp/blob/main/INSTALL.md
-Stop and ask me whenever it needs something only I can give (the bot token, my Telegram id, a Cloudflare login).
+Ask me whenever it needs something only I can give
+(the bot token, my Telegram id, a Cloudflare login).
 ```
 
 [`INSTALL.md`](INSTALL.md) is written for agents. It gives exact commands, a check after every step, and stops at the points only you can do: creating the bot and logging in to Cloudflare. Expect about five minutes of your own time.
