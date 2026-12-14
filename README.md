@@ -49,20 +49,20 @@ you can read what happened and tell the agent what to do next. It runs in the te
 ## How it works
 
 ```mermaid
-flowchart LR
-  P["📱 Phone<br/>Telegram + Mini App"]
-  TG["Telegram<br/>Bot API"]
-  CF["Cloudflare<br/>tunnel"]
+flowchart TB
+  P["📱 Your phone<br/>Telegram chat + Mini App"]
+  TG["Telegram Bot API"]
+  CF["Cloudflare"]
   subgraph Mac["Your Mac"]
     C["cloudflared"]
     D["remote-omp daemon<br/>127.0.0.1:4122"]
-    S1["OMP session<br/>/remote on"]
-    S2["OMP session<br/>/remote on"]
+    S["OMP sessions<br/>with /remote on"]
   end
-  D -- "cards" --> TG -- "notifications" --> P
-  P -- "Mini App (HTTPS)" --> CF --> C --> D
-  D <-- "unix socket" --> S1
-  D <-- "unix socket" --> S2
+  TG -- "cards with Open" --> P
+  P -- "Mini App over HTTPS" --> CF
+  CF --> C --> D
+  D -- "sends cards" --> TG
+  D <-- "unix socket" --> S
 ```
 
 - **The extension** (`src/extension`) loads into every OMP session but stays silent until you type `/remote on` there. It then streams that session's events to the daemon and carries out commands from the phone.
