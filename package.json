@@ -1,6 +1,9 @@
 {
   "name": "remote-omp",
   "private": true,
+  "description": "Control live OMP coding sessions from your phone: Telegram cards + a Mini App",
+  "license": "MIT",
+  "repository": "github:ialphaw/remote-omp",
   "type": "module",
   "scripts": {
     "test": "bun test",

@@ -116,9 +116,13 @@ test('named tunnel: run command, and its fixed hostname is reported once connect
     expect(await probeTunnel(metrics.port!, 'omp.example.com')).toEqual({ hostname: 'omp.example.com', ready: 0 })
     ready = 4
     const urls: string[] = []
-    const w = watchTunnel({ metricsPort: metrics.port!, hostname: 'omp.example.com', onUrl: u => { urls.push(u) }, log: () => {}, checkEveryMs: 5, searchEveryMs: 5 })
+    // The public address answers from a local server: the test must not depend on the internet.
+    const site = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('ok') })
+    const probe = (port: number, host?: string) => probeTunnel(port, host, `http://127.0.0.1:${site.port}/`)
+    const w = watchTunnel({ metricsPort: metrics.port!, hostname: 'omp.example.com', probe, onUrl: u => { urls.push(u) }, log: () => {}, checkEveryMs: 5, searchEveryMs: 5 })
     await until(() => urls.length === 1)
     w.stop()
+    site.stop(true)
     expect(urls).toEqual(['https://omp.example.com/'])
     expect(asked).not.toContain('/quicktunnel')
     // A quick tunnel's empty hostname (as a named tunnel's metrics report) is no address at all.
